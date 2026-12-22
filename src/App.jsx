@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from "react";
 import {
   sGet, sRead, sSet, loadRoster, subscribeKey, subscribePrefix,
-  pause, onNet, netStatus, openReactions,
+  pause, onNet, netStatus,
 } from "./storage.js";
 import { qrMatrix, winnerCard } from "./extras.js";
 import {
@@ -652,20 +652,6 @@ function Styles() {
       /* ---- QR ---- */
       .hr-qr{display:block;flex:none;background:#fff;border-radius:12px;box-sizing:border-box}
       .hr-tvjoin{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:28px 56px;margin:0 auto 26px}
-      /* ---- reactions ---- */
-      @keyframes hrise { 0%{transform:translate(-50%,0) scale(.4);opacity:0} 10%{transform:translate(-50%,-6%) scale(1.15);opacity:1} 70%{opacity:1} 100%{transform:translate(calc(-50% + var(--dx)),calc(-1 * var(--up))) scale(1);opacity:0} }
-      .hr-rxlayer{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:5}
-      .hr-rxtv{position:fixed;z-index:30}
-      .hr-rx{position:absolute;bottom:4%;text-align:center;line-height:1;font-size:34px;animation:hrise 3.2s ease-out both}
-      .hr-rx span{display:block;width:max-content;margin:5px auto 0;font-size:11px;font-weight:700;color:#fff;background:rgba(7,48,30,.78);border-radius:999px;padding:3px 8px}
-      .hr-rxtv .hr-rx{font-size:clamp(52px,6vw,96px)}
-      .hr-rxtv .hr-rx span{font-size:clamp(14px,1.3vw,22px);padding:5px 13px}
-      .hr-rxbar{display:flex;justify-content:center;gap:8px;margin-top:14px}
-      .hr-rxbar button{flex:1;max-width:64px;height:48px;border-radius:14px;border:1px solid ${C.rail};background:${C.turf};font-size:24px;line-height:1;cursor:pointer;padding:0;touch-action:manipulation;transition:transform .08s}
-      .hr-rxbar button:active{transform:scale(.86)}
-      .hr-rxbar button:focus-visible{outline:3px solid ${C.tote};outline-offset:2px}
-      .hr-rxbar-side{position:absolute;right:max(10px,env(safe-area-inset-right));top:60px;z-index:6;flex-direction:column;gap:6px;margin:0}
-      .hr-rxbar-side button{flex:none;width:42px;height:40px;font-size:21px;background:rgba(7,48,30,.8);border-color:rgba(255,255,255,.16)}
       /* ---- photo finish ---- */
       @keyframes hflash { 0%,100%{opacity:0} 12%{opacity:.85} }
       .hr-flash{position:absolute;inset:0;z-index:2;background:#fff;opacity:0;pointer-events:none;animation:hflash .7s ease-out 2.45s 1 both}
@@ -1002,55 +988,6 @@ function useLandscapePhone() {
   return on;
 }
 
-/* ---------------- reactions ---------------- */
-
-const REACTIONS = ["🍺", "😱", "🔥", "😂", "🎉", "💀"];
-
-// Emoji tapped on any phone, floating on every screen in the room.
-function useReactions(code, name) {
-  const [items, setItems] = useState([]);
-  const chan = useRef(null), last = useRef(0), nextId = useRef(1), timers = useRef(new Set());
-  const show = useCallback((e, n) => {
-    if (!REACTIONS.includes(e)) return;                    // ignore anything we didn't define
-    const id = nextId.current++;
-    const it = { id, e, n: String(n || "").slice(0, 16), x: 12 + Math.random() * 76, dx: Math.round((Math.random() - 0.5) * 120) };
-    setItems((a) => [...a.slice(-23), it]);
-    const t = setTimeout(() => { timers.current.delete(t); setItems((a) => a.filter((q) => q.id !== id)); }, 3300);
-    timers.current.add(t);
-  }, []);
-  useEffect(() => {
-    if (!code) return undefined;
-    const c = openReactions(code, (m) => show(m.e, m.n));
-    chan.current = c;
-    const ts = timers.current;
-    return () => { chan.current = null; c.close(); ts.forEach(clearTimeout); ts.clear(); setItems([]); };
-  }, [code, show]);
-  const react = (e) => {
-    const now = Date.now();
-    if (now - last.current < 300) return;                  // one at a time, however fast they tap
-    last.current = now;
-    show(e, name);
-    if (chan.current) chan.current.send({ e, n: name });
-  };
-  return { items, react };
-}
-function ReactionLayer({ items, tv = false }) {
-  return (
-    <div className={`hr-rxlayer${tv ? " hr-rxtv" : ""}`} aria-hidden="true">
-      {items.map((r) => (
-        <div key={r.id} className="hr-rx" style={{ left: `${r.x}%`, "--dx": `${r.dx}px`, "--up": tv ? "62vh" : "190px" }}>{r.e}{r.n && <span>{r.n}</span>}</div>
-      ))}
-    </div>
-  );
-}
-function ReactionBar({ react, side = false }) {
-  return (
-    <div className={`hr-rxbar${side ? " hr-rxbar-side" : ""}`}>
-      {REACTIONS.slice(0, side ? 4 : 6).map((e) => <button key={e} aria-label={`React with ${e}`} onClick={() => react(e)}>{e}</button>)}
-    </div>
-  );
-}
-
 /* ---------------- the track ---------------- */
 
 // For the flat track: when the drawn suit is also the suit of the track card it
@@ -1073,7 +1010,7 @@ function useFlatLegs(round) {
   return leg;
 }
 
-function Track({ round, racing, rules, night = false, big = false, fill = false, lift = 0, overlay = null, children = null }) {
+function Track({ round, racing, rules, night = false, big = false, fill = false, lift = 0, children = null }) {
   const [flat, setFlat] = useState(false);   // true once 3D proves unavailable
   const leg = useFlatLegs(round);
   const tight = racing && !round.winner && isTight(round);
@@ -1094,7 +1031,6 @@ function Track({ round, racing, rules, night = false, big = false, fill = false,
       // the track breaks out of the narrow column and spans nearly the whole window
       width: "min(96vw, 1500px)", marginLeft: "50%", transform: "translateX(-50%)", boxSizing: "border-box",
     }}>
-      {overlay}
       {everyone && (
         <div className={fill ? "hr-fillbanner" : undefined} style={{ animation: "slidein .35s ease 1.5s both" }}>
           <div className="hr-display hr-shout" style={{
@@ -1799,7 +1735,6 @@ function HostView({ name, resumeCode, onExit }) {
   const [drawing, setDrawing] = useState(false);
   const roomRef = useRef(null);
   roomRef.current = raw;
-  const { items: rx, react } = useReactions(code, name);
   const landscape = useLandscapePhone();
 
   // the host rides too: registered as a player, can bet and win like anyone
@@ -1933,7 +1868,7 @@ function HostView({ name, resumeCode, onExit }) {
           On a phone held sideways during a race it takes over the whole screen. */}
       <div className={stage ? "hr-landstage" : undefined}>
        <div className={stage ? "hr-landscreen" : undefined}>
-        <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={night} fill={stage} overlay={<ReactionLayer items={rx} />}>
+        <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={night} fill={stage}>
           {room.phase === "results" && <ResultBadge rider={rider} room={room} roster={players} />}
         </Track>
         {stage && (
@@ -1942,7 +1877,6 @@ function HostView({ name, resumeCode, onExit }) {
             {rider.betPlaced && (
               <div className="hr-land-tl hr-glass">You: {SUITS[rider.suit].sym} {rider.drinks} sips</div>
             )}
-            <ReactionBar react={react} side />
             <div className="hr-land-bl"><OddsRow round={room.round} label={false} /></div>
             <div className="hr-land-br">
               <DrawnCard round={room.round} size={60} />
@@ -2074,7 +2008,6 @@ function HostView({ name, resumeCode, onExit }) {
               )}
             </div>
           </div>
-          <ReactionBar react={react} />
           <div style={{ marginTop: 18 }}><BetsBoard players={players} round={room.round} meId={rider.id} /></div>
         </>
       )}
@@ -2083,7 +2016,6 @@ function HostView({ name, resumeCode, onExit }) {
         <>
           {/* the host's own result + sip hand-out */}
           <RiderResults rider={rider} room={room} roster={players} compact />
-          <ReactionBar react={react} />
 
           <div style={{ margin: "16px 0" }}>
             <div style={{ fontSize: 13, color: C.chalkDim, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 8 }}>
@@ -2136,7 +2068,6 @@ function BigScreenView({ code, onExit }) {
   const room = useHeldRoom(raw);
   const roster = useRoster(code);
   const players = useMemo(() => withTotals(roster, room), [roster, room]);
-  const { items: rx } = useReactions(code, "");
 
   useRaceSfx(room);
 
@@ -2151,7 +2082,6 @@ function BigScreenView({ code, onExit }) {
 
   return (
     <div>
-      <ReactionLayer items={rx} tv />
       {room.phase === "lobby" ? (
         <div className="hr-bigwrap">
       {/* header */}
@@ -2319,7 +2249,6 @@ function PlayerView({ code, name, onExit }) {
   const room = useHeldRoom(raw);
   const everyone = useRoster(code, !!room && room.phase !== "lobby");
   const roster = useMemo(() => withTotals(everyone, room), [everyone, room]);
-  const { items: rx, react } = useReactions(code, name);
 
   const rider = useRider(code, name, room);
   const landscape = useLandscapePhone();
@@ -2356,7 +2285,7 @@ function PlayerView({ code, name, onExit }) {
       {(room.phase === "race" || room.phase === "results") && (
         <div className={stage ? "hr-landstage" : undefined}>
          <div className={stage ? "hr-landscreen" : undefined}>
-          <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={isNight(room)} fill={stage} overlay={<ReactionLayer items={rx} />}>
+          <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={isNight(room)} fill={stage}>
             {room.phase === "results" && <ResultBadge rider={rider} room={room} roster={roster} />}
           </Track>
           {stage && (
@@ -2365,7 +2294,6 @@ function PlayerView({ code, name, onExit }) {
               {rider.betPlaced && (
                 <div className="hr-land-tl hr-glass">You: {SUITS[rider.suit].sym} {rider.drinks} sips</div>
               )}
-              <ReactionBar react={react} side />
               <div className="hr-land-bl"><OddsRow round={room.round} label={false} /></div>
               <div className="hr-land-br"><DrawnCard round={room.round} size={60} /></div>
             </>
@@ -2385,7 +2313,6 @@ function PlayerView({ code, name, onExit }) {
               </div>
             )}
           </div>
-          <ReactionBar react={react} />
           <div style={{ marginTop: 18 }}><BetsBoard players={roster} round={room.round} meId={rider.id} /></div>
         </>
       )}
@@ -2396,7 +2323,6 @@ function PlayerView({ code, name, onExit }) {
           <p style={{ color: C.chalkDim, fontSize: 14, textAlign: "center", animation: "pulse 1.6s infinite", marginTop: 14 }}>
             Waiting for the host to start the next race…
           </p>
-          <ReactionBar react={react} />
           <ShareWinner room={room} players={roster} />
           <Leaderboard players={roster} meId={rider.id} />
         </div>
