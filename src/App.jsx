@@ -1,5 +1,9 @@
-import { useState, useEffect, useRef, useCallback, lazy, Suspense } from "react";
-import { sGet, sSet, sList, loadRoster, subscribeKey, subscribePrefix } from "./storage.js";
+import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from "react";
+import {
+  sGet, sRead, sSet, loadRoster, subscribeKey, subscribePrefix,
+  pause, onNet, netStatus, openReactions,
+} from "./storage.js";
+import { qrMatrix, winnerCard } from "./extras.js";
 import {
   spotifyConfigured, spotifyHasToken, spotifyLogin, spotifyLogout, spotifyHandleRedirect,
   startSpeaker, parseSpotifyLink, playOnDevice,
@@ -71,7 +75,13 @@ const sfx = (() => {
         silentEl = document.createElement("audio");
         silentEl.setAttribute("playsinline", "");
         silentEl.loop = true;
-        silentEl.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+        // two real seconds of silence: an empty clip restarts nonstop and burns battery
+        const n = 32000, v = new DataView(new ArrayBuffer(44 + n));
+        const txt = (at, t) => [...t].forEach((ch, i) => v.setUint8(at + i, ch.charCodeAt(0)));
+        txt(0, "RIFF"); v.setUint32(4, 36 + n, true); txt(8, "WAVEfmt "); v.setUint32(16, 16, true);
+        v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 16000, true);
+        v.setUint16(32, 2, true); v.setUint16(34, 16, true); txt(36, "data"); v.setUint32(40, n, true);
+        silentEl.src = URL.createObjectURL(new Blob([v.buffer], { type: "audio/wav" }));
         silentEl.play().catch(() => {});
       } catch { /* fine */ }
     }
@@ -208,7 +218,7 @@ function useRaceSfx(room, myWin = "spect", ticks = true) {
     }
     if (room.phase === "race" && rd.drawIdx > p.draw) {
       sfx.draw();
-      sfx.gallop();
+      sfx.gallop(0.45, rd.held ? 2.4 : 1.1);
       if (rd.flipped > p.flipped) {
         // the flip happens visually after the forward gallop — match the sound to it
         const flipDrink = room.rules?.flipDrink;
@@ -244,6 +254,30 @@ function SoundToggle() {
     >
       {on ? "🔊" : "🔇"}
     </button>
+  );
+}
+
+/* a bar across the top while this device cannot reach the game server */
+function NetBanner({ hosting }) {
+  const [st, setSt] = useState(netStatus());
+  const [back, setBack] = useState(false);
+  const was = useRef(false);
+  useEffect(() => onNet(setSt), []);
+  useEffect(() => {
+    if (st.down) { was.current = true; setBack(false); return undefined; }
+    if (!was.current) return undefined;
+    was.current = false; setBack(true);
+    const t = setTimeout(() => setBack(false), 2500);
+    return () => clearTimeout(t);
+  }, [st.down]);
+  if (!st.down && !back) return null;
+  return (
+    <div role="status" className={`hr-net ${st.down ? "hr-net-down" : "hr-net-ok"}`}>
+      {!st.down ? "✓ Back online"
+        : st.unsaved && hosting ? "⚠️ Connection trouble: your last move hasn't reached everyone. Retrying, keep this page open…"
+        : st.unsaved ? "⚠️ Connection trouble: still saving. Retrying…"
+        : "⚠️ Connection lost. Reconnecting…"}
+    </div>
   );
 }
 
@@ -309,6 +343,140 @@ function freshRound(roundId) {
 const roomKey = (code) => `hr:${code}:room`;
 const playerKey = (code, id) => `hr:${code}:p:${id}`;
 
+/* ---------------- following a room ---------------- */
+
+// Keep up with a room as a player or a TV. A network failure is never mistaken
+// for a missing room, and a missing room is looked for again before giving up
+// (and even after that, so it still opens if the host's save was slow).
+// status: "finding" | "missing" | "ok"
+function useRoomFeed(code) {
+  const [room, setRoom] = useState(null);
+  const [misses, setMisses] = useState(0);
+  useEffect(() => {
+    let live = true, have = false;
+    const take = (v) => {
+      if (!live || !v) return;
+      have = true;
+      // a slow answer must not undo a newer one
+      setRoom((p) => (p && (v.rev || 0) < (p.rev || 0) ? p : v));
+    };
+    (async () => {
+      while (live) {
+        const r = await sRead(roomKey(code));
+        if (!live) return;
+        if (r.ok && r.value) take(r.value);
+        else if (r.ok && !have) setMisses((n) => n + 1);
+        await pause(have && r.ok ? 8000 : 1800);   // realtime does the work; this is a safety net
+      }
+    })();
+    const unsub = subscribeKey(roomKey(code), take);
+    return () => { live = false; unsub(); };
+  }, [code]);
+  return { room, status: room ? "ok" : misses >= 5 ? "missing" : "finding" };
+}
+
+function useRoster(code, on = true) {
+  const [roster, setRoster] = useState([]);
+  useEffect(() => {
+    if (!code || !on) return undefined;
+    let live = true;
+    const load = async () => {
+      const ps = await loadRoster(code);
+      if (live && ps) setRoster(ps);     // on a failed load, keep the list we have
+    };
+    const unsub = subscribePrefix(`hr:${code}:p:`, load);
+    (async () => { while (live) { await load(); await pause(netStatus().down ? 2500 : 8000); } })();
+    return () => { live = false; unsub(); };
+  }, [code, on]);
+  return roster;
+}
+
+/* what people see while (or if) a room can't be found */
+function FindingRoom({ code, status, onExit }) {
+  const missing = status === "missing";
+  return (
+    <div className="hr-wrap" style={{ textAlign: "center", paddingTop: 70 }}>
+      <ToteHeader sub={missing ? "Hmm" : "One moment"} />
+      <div style={{ width: 130, height: 96, margin: "0 auto" }}><Horse s="S" galloping /></div>
+      {missing ? (
+        <>
+          <p>No race found for code <b>{code}</b> yet. Check it with your host.</p>
+          <p style={{ color: C.chalkDim, fontSize: 14, animation: "pulse 1.6s infinite" }}>Still looking. You'll go straight in if it opens.</p>
+        </>
+      ) : <p style={{ animation: "pulse 1.6s infinite" }}>Finding race <b>{code}</b>…</p>}
+      <button className="hr-btn" style={{ background: missing ? C.tote : "transparent", color: missing ? C.ink : C.chalkDim, fontSize: missing ? 18 : 14 }} onClick={onExit}>
+        {missing ? "Try a different code" : "Cancel"}
+      </button>
+    </div>
+  );
+}
+
+/* ---------------- photo finishes ---------------- */
+
+// two or more horses one card away from winning
+const isTight = (round) => SUIT_KEYS.filter((s) => round.positions[s] >= TRACK_LEN).length >= 2;
+const PHOTO_MS = 3600;
+
+// When a race that was that close is decided, every screen holds the result back
+// for a few seconds while the finish runs in slow motion.
+function useHeldRoom(room) {
+  const ref = useRef({ room: null, hold: null });
+  const [, again] = useState(0);
+  const m = ref.current;
+  if (room && room !== m.room) {
+    const p = m.room;
+    if (p && p.phase === "race" && room.phase === "results" && p.round.roundId === room.round.roundId && isTight(p.round)) m.hold = room.round.roundId;
+    m.room = room;
+  }
+  const held = !!room && room.phase === "results" && m.hold === room.round.roundId;
+  useEffect(() => {
+    if (!held) return undefined;
+    const t = setTimeout(() => { ref.current.hold = null; again((n) => n + 1); }, PHOTO_MS);
+    return () => clearTimeout(t);
+  }, [held]);
+  return useMemo(() => (held ? { ...room, phase: "race", round: { ...room.round, held: true } } : room), [room, held]);
+}
+
+/* ---------------- night racing ---------------- */
+
+const NIGHT_MODES = { off: "Off", on: "On", mix: "Every 3rd" };
+const isNight = (room) => {
+  const m = room?.rules?.night;
+  return m === "on" || (m === "mix" && room.round.roundId % 3 === 0);
+};
+
+/* ---------------- the night's running totals ----------------
+   room.tally holds every finished race, added up by the host when the next one
+   is set up. The race that just finished is worked out live from the riders'
+   own records, so late sip hand-outs still count. */
+function raceTally(roster, round) {
+  const t = {};
+  roster.forEach((p) => {
+    const o = outcome(p.roundId === round.roundId ? p : null, round.winner);
+    t[p.id] = {
+      name: p.name,
+      wins: o.give > 0 ? 1 : 0,
+      given: o.give > 0 && p.givesRound === round.roundId ? Object.values(p.gives || {}).reduce((a, n) => a + (n || 0), 0) : 0,
+      taken: o.drink + incomingFor(p.id, roster, round.roundId).reduce((a, q) => a + q.n, 0),
+    };
+  });
+  return t;
+}
+function addTally(a = {}, b = {}) {
+  const out = { ...a };
+  Object.keys(b).forEach((id) => {
+    const x = out[id] || { wins: 0, given: 0, taken: 0 }, y = b[id];
+    out[id] = { name: y.name || x.name, wins: x.wins + y.wins, given: x.given + y.given, taken: x.taken + y.taken };
+  });
+  return out;
+}
+// the riders, each with their wins / given / taken so far tonight
+function withTotals(roster, room) {
+  if (!room) return roster;
+  const t = room.phase === "results" ? addTally(room.tally, raceTally(roster, room.round)) : room.tally || {};
+  return roster.map((p) => ({ ...p, wins: 0, given: 0, taken: 0, ...(t[p.id] || {}), name: p.name }));
+}
+
 // sips sent TO pid by other players this round
 function incomingFor(pid, roster, roundId) {
   return roster
@@ -343,7 +511,7 @@ function Styles() {
       .hr-t3d-fill{position:absolute;inset:0;aspect-ratio:auto;max-height:none;border-radius:0}
       .hr-fillcomm{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:3;margin:0;background:rgba(7,48,30,.8);padding:8px 20px;border-radius:999px;white-space:nowrap;max-width:92%;overflow:hidden;text-overflow:ellipsis}
       .hr-fillbanner{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:4;width:min(560px,70%)}
-      .hr-fillflat{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92%,1100px)}
+      .hr-fillflat{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92%,1100px,calc((100vh - 90px) * 1.1))}
       .hr-glass{background:rgba(7,48,30,.8);border:1px solid rgba(255,255,255,.16);border-radius:14px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
       .hr-stage{position:relative;height:100vh;height:100dvh;min-height:420px;overflow:hidden;background:${C.turfDeep}}
       .hr-stage-board{position:absolute;left:14px;top:14px;z-index:3;width:min(340px,26vw);min-width:250px;max-height:calc(100% - 28px);overflow:auto;padding:12px;box-sizing:border-box}
@@ -477,6 +645,43 @@ function Styles() {
       .hr-strip b{color:#EFC44F}
       .hr-striplead{color:#EFC44F;font-weight:800;letter-spacing:.12em}
       .hr-foot{text-align:center;font-size:12px;color:rgba(241,228,196,.4);margin:18px 0 0;letter-spacing:.06em}
+      /* ---- connection bar ---- */
+      .hr-net{position:fixed;left:0;right:0;margin:0 auto;bottom:max(14px,env(safe-area-inset-bottom));z-index:60;box-sizing:border-box;width:max-content;max-width:calc(100vw - 28px);padding:9px 16px;border-radius:14px;font-size:14px;font-weight:700;line-height:1.3;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.4);animation:slidein .25s ease}
+      .hr-net-down{background:#FFE3A3;color:#3A2503}
+      .hr-net-ok{background:#BDEBC8;color:#0B3A1C}
+      /* ---- QR ---- */
+      .hr-qr{display:block;flex:none;background:#fff;border-radius:12px;box-sizing:border-box}
+      .hr-tvjoin{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:28px 56px;margin:0 auto 26px}
+      /* ---- reactions ---- */
+      @keyframes hrise { 0%{transform:translate(-50%,0) scale(.4);opacity:0} 10%{transform:translate(-50%,-6%) scale(1.15);opacity:1} 70%{opacity:1} 100%{transform:translate(calc(-50% + var(--dx)),calc(-1 * var(--up))) scale(1);opacity:0} }
+      .hr-rxlayer{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:5}
+      .hr-rxtv{position:fixed;z-index:30}
+      .hr-rx{position:absolute;bottom:4%;text-align:center;line-height:1;font-size:34px;animation:hrise 3.2s ease-out both}
+      .hr-rx span{display:block;width:max-content;margin:5px auto 0;font-size:11px;font-weight:700;color:#fff;background:rgba(7,48,30,.78);border-radius:999px;padding:3px 8px}
+      .hr-rxtv .hr-rx{font-size:clamp(52px,6vw,96px)}
+      .hr-rxtv .hr-rx span{font-size:clamp(14px,1.3vw,22px);padding:5px 13px}
+      .hr-rxbar{display:flex;justify-content:center;gap:8px;margin-top:14px}
+      .hr-rxbar button{flex:1;max-width:64px;height:48px;border-radius:14px;border:1px solid ${C.rail};background:${C.turf};font-size:24px;line-height:1;cursor:pointer;padding:0;touch-action:manipulation;transition:transform .08s}
+      .hr-rxbar button:active{transform:scale(.86)}
+      .hr-rxbar button:focus-visible{outline:3px solid ${C.tote};outline-offset:2px}
+      .hr-rxbar-side{position:absolute;right:max(10px,env(safe-area-inset-right));top:60px;z-index:6;flex-direction:column;gap:6px;margin:0}
+      .hr-rxbar-side button{flex:none;width:42px;height:40px;font-size:21px;background:rgba(7,48,30,.8);border-color:rgba(255,255,255,.16)}
+      /* ---- photo finish ---- */
+      @keyframes hflash { 0%,100%{opacity:0} 12%{opacity:.85} }
+      .hr-flash{position:absolute;inset:0;z-index:2;background:#fff;opacity:0;pointer-events:none;animation:hflash .7s ease-out 2.45s 1 both}
+      .hr-photo{position:absolute;left:0;right:0;text-align:center;z-index:2;pointer-events:none;color:#fff;font-size:clamp(24px,4.2vw,64px);line-height:1;white-space:nowrap;text-shadow:0 3px 16px rgba(0,0,0,.75);animation:slidein .4s ease .3s both}
+      .hr-photo-top{top:16%}
+      @media(prefers-reduced-motion:reduce){ .hr-flash{animation:none} }
+      /* ---- winner card ---- */
+      .hr-modal{position:fixed;inset:0;z-index:70;background:rgba(3,20,12,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:18px;box-sizing:border-box}
+      .hr-modal img{max-width:100%;max-height:calc(100dvh - 150px);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+      .hr-modal-row{display:flex;gap:10px;width:min(420px,100%)}
+      /* ---- leaderboard ---- */
+      .hr-lb{display:grid;grid-template-columns:22px minmax(0,1fr) 48px 48px 48px;align-items:center;gap:6px}
+      .hr-lb > :nth-child(n+3){text-align:center}
+      /* ---- landing page after scanning a QR code ---- */
+      .hr-invite{display:inline-block;background:#0E3A24;color:#fff;border-radius:999px;padding:8px 20px;font-weight:800;font-size:16px;margin:0 0 14px}
+      .hr-invite b{color:#F0C24B;letter-spacing:.14em}
       /* desktop landing layout — kept last so it wins over the phone rules above */
       @media(min-width:900px){
         .hr-content{margin:0 auto;max-width:940px;padding:6vh 24px 4vh}
@@ -666,6 +871,8 @@ const WIN_SIMS = 8000;
 let winOddsCache = { key: "", odds: null };
 
 function winOdds(round) {
+  // during a photo finish the numbers stay as they were, so they don't give it away
+  if (round.held) return winOddsCache.odds || { S: 25, H: 25, D: 25, C: 25 };
   const key = `${round.roundId}:${round.drawIdx}:${round.flipped}:${round.winner || ""}`;
   if (winOddsCache.key === key) return winOddsCache.odds;
 
@@ -795,11 +1002,81 @@ function useLandscapePhone() {
   return on;
 }
 
+/* ---------------- reactions ---------------- */
+
+const REACTIONS = ["🍺", "😱", "🔥", "😂", "🎉", "💀"];
+
+// Emoji tapped on any phone, floating on every screen in the room.
+function useReactions(code, name) {
+  const [items, setItems] = useState([]);
+  const chan = useRef(null), last = useRef(0), nextId = useRef(1), timers = useRef(new Set());
+  const show = useCallback((e, n) => {
+    if (!REACTIONS.includes(e)) return;                    // ignore anything we didn't define
+    const id = nextId.current++;
+    const it = { id, e, n: String(n || "").slice(0, 16), x: 12 + Math.random() * 76, dx: Math.round((Math.random() - 0.5) * 120) };
+    setItems((a) => [...a.slice(-23), it]);
+    const t = setTimeout(() => { timers.current.delete(t); setItems((a) => a.filter((q) => q.id !== id)); }, 3300);
+    timers.current.add(t);
+  }, []);
+  useEffect(() => {
+    if (!code) return undefined;
+    const c = openReactions(code, (m) => show(m.e, m.n));
+    chan.current = c;
+    const ts = timers.current;
+    return () => { chan.current = null; c.close(); ts.forEach(clearTimeout); ts.clear(); setItems([]); };
+  }, [code, show]);
+  const react = (e) => {
+    const now = Date.now();
+    if (now - last.current < 300) return;                  // one at a time, however fast they tap
+    last.current = now;
+    show(e, name);
+    if (chan.current) chan.current.send({ e, n: name });
+  };
+  return { items, react };
+}
+function ReactionLayer({ items, tv = false }) {
+  return (
+    <div className={`hr-rxlayer${tv ? " hr-rxtv" : ""}`} aria-hidden="true">
+      {items.map((r) => (
+        <div key={r.id} className="hr-rx" style={{ left: `${r.x}%`, "--dx": `${r.dx}px`, "--up": tv ? "62vh" : "190px" }}>{r.e}{r.n && <span>{r.n}</span>}</div>
+      ))}
+    </div>
+  );
+}
+function ReactionBar({ react, side = false }) {
+  return (
+    <div className={`hr-rxbar${side ? " hr-rxbar-side" : ""}`}>
+      {REACTIONS.slice(0, side ? 4 : 6).map((e) => <button key={e} aria-label={`React with ${e}`} onClick={() => react(e)}>{e}</button>)}
+    </div>
+  );
+}
+
 /* ---------------- the track ---------------- */
 
-function Track({ round, racing, rules, big = false, fill = false, lift = 0, children = null }) {
+// For the flat track: when the drawn suit is also the suit of the track card it
+// turns over, the horse ends where it began. Walk it forward first (leg 1), then
+// back once the card has turned (leg 2), instead of leaving it standing still.
+function useFlatLegs(round) {
+  const prev = useRef(null);
+  const [leg, setLeg] = useState(null);
+  useEffect(() => {
+    const p = prev.current;
+    prev.current = round;
+    setLeg(null);
+    if (!p || p.roundId !== round.roundId || p.drawIdx === round.drawIdx || !round.lastCard || round.winner) return undefined;
+    const s = round.lastCard.slice(-1);
+    if (!round.trackSuits.slice(p.flipped, round.flipped).some((c) => c.slice(-1) === s)) return undefined;
+    setLeg({ s, n: 1, pos: p.positions[s] + 1 });
+    const t = setTimeout(() => setLeg({ s, n: 2 }), 2100);
+    return () => clearTimeout(t);
+  }, [round.roundId, round.drawIdx]); // eslint-disable-line react-hooks/exhaustive-deps
+  return leg;
+}
+
+function Track({ round, racing, rules, night = false, big = false, fill = false, lift = 0, overlay = null, children = null }) {
   const [flat, setFlat] = useState(false);   // true once 3D proves unavailable
-  if (!round) return null;
+  const leg = useFlatLegs(round);
+  const tight = racing && !round.winner && isTight(round);
   const cols = TRACK_LEN + 2; // gate + 6 + finish
   const sz = big
     ? { pad: 20, tcSuit: 28, comm: 20, fin: 16, laneBg: 8 }
@@ -817,6 +1094,7 @@ function Track({ round, racing, rules, big = false, fill = false, lift = 0, chil
       // the track breaks out of the narrow column and spans nearly the whole window
       width: "min(96vw, 1500px)", marginLeft: "50%", transform: "translateX(-50%)", boxSizing: "border-box",
     }}>
+      {overlay}
       {everyone && (
         <div className={fill ? "hr-fillbanner" : undefined} style={{ animation: "slidein .35s ease 1.5s both" }}>
           <div className="hr-display hr-shout" style={{
@@ -830,8 +1108,9 @@ function Track({ round, racing, rules, big = false, fill = false, lift = 0, chil
       {!flat && (
         <div className={fill ? "hr-t3d hr-t3d-fill" : "hr-t3d"}>
           <Suspense fallback={null}>
-            <RaceScene mode="race" imgs={HORSE_IMGS} round={round} racing={racing} lift={lift} onFail={() => setFlat(true)} />
+            <RaceScene mode="race" imgs={HORSE_IMGS} round={round} racing={racing} night={night} lift={lift} onFail={() => setFlat(true)} />
           </Suspense>
+          {round.held && <><div className="hr-flash" /><div className="hr-photo hr-photo-top hr-display">📸 Photo finish!</div></>}
           {children}
         </div>
       )}
@@ -876,9 +1155,10 @@ function Track({ round, racing, rules, big = false, fill = false, lift = 0, chil
       </div>
       {/* lanes: horses stay mounted and glide between columns after the reveal */}
       {SUIT_KEYS.map((s) => {
-        const pos = Math.min(round.positions[s], TRACK_LEN + 1);
-        const won = round.winner === s;
-        const stumbling = round.lastFlip === s && !round.winner;
+        const mine = leg && leg.s === s ? leg : null;
+        const pos = Math.min(mine && mine.n === 1 ? mine.pos : round.positions[s], TRACK_LEN + 1);
+        const won = round.winner === s && !round.held;
+        const stumbling = round.lastFlip === s && !round.winner && !(mine && mine.n === 1);
         return (
           <div key={s} style={{
             position: "relative", padding: "5px 0",
@@ -894,9 +1174,9 @@ function Track({ round, racing, rules, big = false, fill = false, lift = 0, chil
               position: "absolute", top: "50%",
               left: `${(pos / cols) * 100}%`, width: `${100 / cols}%`, height: "100%",
               transform: "translateY(-50%)",
-              transition: "left 1.1s cubic-bezier(.45,.05,.35,1)",
+              transition: `left ${round.held ? 2.4 : 1.1}s cubic-bezier(.45,.05,.35,1)`,
               // a knocked-back horse waits for the forward gallop + card flip, then retreats
-              transitionDelay: stumbling ? "2.1s" : ".5s",
+              transitionDelay: mine && mine.n === 2 ? "0s" : stumbling ? "2.1s" : ".5s",
               display: "flex", alignItems: "center", justifyContent: "center",
             }}>
               <div style={{
@@ -920,7 +1200,9 @@ function Track({ round, racing, rules, big = false, fill = false, lift = 0, chil
       </div>)}
       {/* commentary line */}
       <div className={fill ? "hr-fillcomm" : undefined} style={{ marginTop: fill ? 0 : 10, minHeight: 20, textAlign: "center", fontSize: sz.comm, color: C.chalkDim }}>
-        {round.winner ? (
+        {round.held ? (
+          <b style={{ color: C.tote }}>Too close to call…</b>
+        ) : round.winner ? (
           <b style={{ color: C.tote }}>{SUITS[round.winner].sym} {SUITS[round.winner].name} wins!</b>
         ) : round.lastFlip ? (
           <span>Track card flipped — {SUITS[round.lastFlip].sym} stumbles back!</span>
@@ -931,6 +1213,7 @@ function Track({ round, racing, rules, big = false, fill = false, lift = 0, chil
         ) : (
           <span>Horses at the gate</span>
         )}
+        {tight && <b style={{ color: C.tote }}> · 📸 {SUIT_KEYS.filter((s) => round.positions[s] >= TRACK_LEN).map((s) => SUITS[s].sym).join(" ")} one card away!</b>}
       </div>
       {!fill && racing && (
         <>
@@ -968,7 +1251,7 @@ function useRider(code, name, room) {
     if (!code || !name) return;
     let live = true;
     (async () => {
-      const existing = await sGet(playerKey(code, id));
+      const existing = await sGet(playerKey(code, id));   // waits out a bad connection, so a rejoin never wipes a record
       if (!live) return;
       if (existing) {
         await sSet(playerKey(code, id), { ...existing, name });
@@ -987,25 +1270,29 @@ function useRider(code, name, room) {
   // reset sip allocation when a new round starts
   useEffect(() => { setAlloc({}); }, [room?.round?.roundId]);
 
+  const latest = useRef(room);
+  latest.current = room;
   const roundId = room?.round?.roundId;
   const betPlaced = room ? placedRound === roundId : false;
 
   const placeBet = async () => {
-    // merge, so fields the host owns (wins, lastWinRound) survive a bet
-    const prev = (await sGet(playerKey(code, id))) || {};
-    await sSet(playerKey(code, id), { ...prev, name, joinedAt: joinedAtRef.current, suit, drinks, roundId });
     setPlacedRound(roundId);
+    const prev = (await sGet(playerKey(code, id))) || {};
+    // if the connection dropped and the race went off meanwhile, the bet is too late
+    const now = latest.current;
+    if (!now || now.phase !== "betting" || now.round.roundId !== roundId) { setPlacedRound(0); return; }
+    await sSet(playerKey(code, id), { ...prev, name, joinedAt: prev.joinedAt || joinedAtRef.current, suit, drinks, roundId });
   };
 
   const lockGives = async () => {
+    setGaveRound(roundId);
+    sfx.sent();
     const prev = (await sGet(playerKey(code, id))) || {};
     await sSet(playerKey(code, id), {
       ...prev,
-      name, joinedAt: joinedAtRef.current, suit, drinks, roundId,
+      name, joinedAt: prev.joinedAt || joinedAtRef.current, suit, drinks, roundId,
       gives: alloc, givesRound: roundId,
     });
-    setGaveRound(roundId);
-    sfx.sent();
   };
 
   return {
@@ -1123,29 +1410,102 @@ function ResultBadge({ rider, room, roster }) {
   );
 }
 
-/* the room's standings by races won — shown while bets are open */
-function Leaderboard({ players, meId }) {
-  const rows = [...players].sort((a, b) => (b.wins || 0) - (a.wins || 0) || (a.joinedAt || 0) - (b.joinedAt || 0));
-  if (!rows.length) return null;
-  const anyWins = rows.some((p) => (p.wins || 0) > 0);
+/* the night so far: races won, sips handed out, sips drunk */
+function Leaderboard({ players, meId, limit = 0, style }) {
+  const all = [...players].sort((a, b) => (b.wins || 0) - (a.wins || 0) || (b.given || 0) - (a.given || 0) || (a.taken || 0) - (b.taken || 0) || (a.joinedAt || 0) - (b.joinedAt || 0));
+  if (!all.length) return null;
+  const rows = limit ? all.slice(0, limit) : all;
+  const num = (v, color) => <span className="hr-display" style={{ fontSize: 21, color: v ? color : C.chalkDim }}>{v || 0}</span>;
   return (
-    <div style={{ marginTop: 18, background: C.turf, border: `1px solid ${C.rail}`, borderRadius: 14, padding: "12px 14px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: C.chalkDim, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 8 }}>
-        <span>🏆 Leaderboard</span><span>Wins</span>
+    <div style={{ marginTop: 18, background: C.turf, border: `1px solid ${C.rail}`, borderRadius: 14, padding: "12px 14px", ...style }}>
+      <div className="hr-lb" style={{ fontSize: 11, color: C.chalkDim, textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 6 }}>
+        <span style={{ gridColumn: "1 / 3", fontSize: 13, letterSpacing: ".1em" }}>Tonight</span>
+        <span>🏆<br />Wins</span><span>🍻<br />Given</span><span>🍺<br />Taken</span>
       </div>
-      {!anyWins && <div style={{ color: C.chalkDim, fontStyle: "italic", fontSize: 14, marginBottom: 6 }}>Nobody has backed a winner yet.</div>}
       {rows.map((p, i) => {
-        const w = p.wins || 0;
         const me = p.id === meId;
         return (
-          <div key={p.id} style={{ display: "grid", gridTemplateColumns: "26px 1fr auto", alignItems: "center", gap: 8, padding: "6px 4px", borderTop: i ? `1px dashed ${C.rail}` : "none", fontSize: 16 }}>
-            <span style={{ color: C.chalkDim, fontWeight: 700 }}>{anyWins ? i + 1 : "–"}</span>
-            <span style={{ fontWeight: me ? 800 : 500, color: me ? C.tote : C.chalk }}>{p.name}{me ? " (you)" : ""}</span>
-            <span className="hr-display" style={{ fontSize: 22, color: w ? C.tote : C.chalkDim }}>{w}</span>
+          <div key={p.id} className="hr-lb" style={{ padding: "6px 0", borderTop: `1px dashed ${C.rail}`, fontSize: 16 }}>
+            <span style={{ color: C.chalkDim, fontWeight: 700 }}>{i + 1}</span>
+            <span style={{ fontWeight: me ? 800 : 500, color: me ? C.tote : C.chalk, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}{me ? " (you)" : ""}</span>
+            {num(p.wins, C.tote)}{num(p.given, C.chalk)}{num(p.taken, "#FF9A9A")}
           </div>
         );
       })}
+      {rows.length < all.length && <div style={{ color: C.chalkDim, fontSize: 13, paddingTop: 6 }}>and {all.length - rows.length} more</div>}
     </div>
+  );
+}
+
+const joinUrl = (code) => `${window.location.origin}/?join=${code}`;
+
+/* scan to join: opens the site with the room code already filled in */
+function JoinQR({ code, size = 180 }) {
+  const m = useMemo(() => qrMatrix(joinUrl(code)), [code]);
+  if (!m) return null;
+  const n = m.length + 8;                                  // four clear squares all round, which scanners need
+  let d = "";
+  m.forEach((row, y) => row.forEach((v, x) => { if (v) d += `M${x + 4} ${y + 4}h1v1h-1z`; }));
+  return (
+    <svg className="hr-qr" role="img" aria-label={`QR code to join race ${code}`} width={size} height={size} viewBox={`0 0 ${n} ${n}`} shapeRendering="crispEdges">
+      <path d={d} fill="#07150D" />
+    </svg>
+  );
+}
+
+/* a picture of the result to send to the group chat */
+function ShareWinner({ room, players }) {
+  const [open, setOpen] = useState(false);
+  const [pic, setPic] = useState(null);     // { url, file }
+  const [err, setErr] = useState(false);
+  const round = room.round;
+  const rows = players.map((p) => {
+    const o = outcome(p.roundId === round.roundId ? p : null, round.winner);
+    return { name: p.name, give: o.give, drink: o.drink + incomingFor(p.id, players, round.roundId).reduce((a, q) => a + q.n, 0) };
+  });
+  const key = JSON.stringify(rows);
+  useEffect(() => {
+    if (!open) return undefined;
+    let live = true, url = null;
+    setErr(false);
+    (async () => {
+      try {
+        const w = round.winner;
+        const hd = await import("./horsesHD.js").then((m) => m.HORSES_HD[w]).catch(() => null);
+        const pick = (k) => rows.filter((r) => r[k] > 0).sort((a, b) => b[k] - a[k]).map((r) => ({ name: r.name, n: r[k] }));
+        const blob = await winnerCard({
+          sym: SUITS[w].sym, suitName: SUITS[w].name, img: hd || HORSE_IMGS[w],
+          giving: pick("give"), drinking: pick("drink"), race: round.roundId, site: window.location.host, night: isNight(room),
+        });
+        if (!live) return;
+        url = URL.createObjectURL(blob);
+        setPic({ url, file: new File([blob], `horse-race-${room.code}-race-${round.roundId}.png`, { type: "image/png" }) });
+      } catch { if (live) setErr(true); }
+    })();
+    return () => { live = false; setPic(null); if (url) URL.revokeObjectURL(url); };
+  }, [open, key, round.roundId]); // eslint-disable-line react-hooks/exhaustive-deps
+  let canShare = false;
+  try { canShare = !!(pic && navigator.canShare && navigator.canShare({ files: [pic.file] })); } catch { /* no sharing here */ }
+  return (
+    <>
+      <button className="hr-btn" style={{ background: C.turf, color: C.chalk, border: `2px solid ${C.rail}`, marginTop: 12 }} onClick={() => setOpen(true)}>
+        📸 Share the winner card
+      </button>
+      {open && (
+        <div className="hr-modal" role="dialog" aria-label="Winner card" onClick={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
+          {pic ? <img src={pic.url} alt="Winner card" /> : <p>{err ? "Couldn't make the picture on this device." : "Making the picture…"}</p>}
+          <div className="hr-modal-row">
+            {pic && canShare && (
+              <button className="hr-btn" style={{ background: C.tote, color: C.ink }} onClick={() => navigator.share({ files: [pic.file] }).catch(() => {})}>Share</button>
+            )}
+            {pic && !canShare && (
+              <a className="hr-btn" style={{ background: C.tote, color: C.ink, textAlign: "center", textDecoration: "none", boxSizing: "border-box" }} href={pic.url} download={pic.file.name}>Save picture</a>
+            )}
+            <button className="hr-btn" style={{ background: C.turf, color: C.chalk, border: `2px solid ${C.rail}` }} onClick={() => setOpen(false)}>Close</button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1431,13 +1791,15 @@ function SpotifyPanel({ room, returnState, showSetupHint = false }) {
 
 function HostView({ name, resumeCode, onExit }) {
   const [code, setCode] = useState(resumeCode || null);
-  const [room, setRoom] = useState(null);
-  const [players, setPlayers] = useState([]);
+  const [raw, setRaw] = useState(null);     // the room as saved
+  const room = useHeldRoom(raw);            // …and as shown (a photo finish holds the result back)
+  const roster = useRoster(code);
+  const players = useMemo(() => withTotals(roster, room), [roster, room]);
   const [err, setErr] = useState("");
   const [drawing, setDrawing] = useState(false);
   const roomRef = useRef(null);
-  roomRef.current = room;
-  const awardedRef = useRef(0);
+  roomRef.current = raw;
+  const { items: rx, react } = useReactions(code, name);
   const landscape = useLandscapePhone();
 
   // the host rides too: registered as a player, can bet and win like anyone
@@ -1445,8 +1807,10 @@ function HostView({ name, resumeCode, onExit }) {
   const myWin = room?.phase === "results" ? (rider.betPlaced ? rider.suit === room.round.winner : "spect") : "spect";
   useRaceSfx(room, myWin, false);   // the host ticks the countdown itself
 
-  const writeRoom = useCallback(async (r) => {
-    setRoom(r);
+  // rev counts the saves, so other devices can tell a newer room from an older one
+  const writeRoom = useCallback(async (next) => {
+    const r = { ...next, rev: (roomRef.current?.rev || next.rev || 0) + 1 };
+    setRaw(r);
     roomRef.current = r;
     await sSet(roomKey(r.code), r);
   }, []);
@@ -1457,7 +1821,7 @@ function HostView({ name, resumeCode, onExit }) {
       if (resumeCode) {
         const r = await sGet(roomKey(resumeCode));
         if (!r) { setErr("No race found with that code."); return; }
-        setCode(resumeCode); setRoom(r);
+        setCode(resumeCode); setRaw(r);
       } else {
         const c = makeCode();
         const r = { code: c, phase: "lobby", rules: { flipDrink: false }, round: freshRound(1), createdAt: Date.now() };
@@ -1467,37 +1831,22 @@ function HostView({ name, resumeCode, onExit }) {
     })();
   }, [resumeCode, writeRoom]);
 
-  // poll players
-  useEffect(() => {
-    if (!code) return;
-    let live = true;
-    const load = async () => {
-      const ps = await loadRoster(code);
-      if (live) setPlayers(ps);
-    };
-    load();
-    const unsub = subscribePrefix(`hr:${code}:p:`, load);
-    const t = setInterval(load, 8000); // realtime does the work; poll is a safety net
-    return () => { live = false; unsub(); clearInterval(t); };
-  }, [code]);
-
-  // credit a win to everyone who backed the winning suit — once per round.
-  // lastWinRound on each record makes this safe even if the effect re-runs.
-  useEffect(() => {
-    if (room?.phase !== "results" || !room.round?.winner) return;
-    const rid = room.round.roundId;
-    if (awardedRef.current === rid) return;
-    awardedRef.current = rid;
-    (async () => {
-      const roster = await loadRoster(code);
-      for (const p of roster) {
-        if (p.roundId === rid && p.suit === room.round.winner && p.lastWinRound !== rid) {
-          const { id: pid, ...rec } = p;
-          await sSet(playerKey(code, pid), { ...rec, wins: (rec.wins || 0) + 1, lastWinRound: rid });
-        }
-      }
-    })();
-  }, [room?.phase, room?.round?.roundId, room?.round?.winner, code]);
+  // set up the next race, adding the one just finished to the night's totals
+  const raceAgain = async () => {
+    if (drawing) return;
+    setDrawing(true);
+    try {
+      const fresh = (await loadRoster(code)) || roster;     // catch any last-second sip hand-outs
+      const r = roomRef.current;
+      if (!r || r.phase !== "results") return;
+      await Promise.race([
+        writeRoom({ ...r, tally: addTally(r.tally, raceTally(fresh, r.round)), phase: "betting", round: freshRound(r.round.roundId + 1) }),
+        pause(1500),
+      ]);
+    } finally {
+      setDrawing(false);
+    }
+  };
 
   // one manual card draw: arm a 3-2-1 countdown on every screen, then reveal
   const drawCard = async () => {
@@ -1505,7 +1854,9 @@ function HostView({ name, resumeCode, onExit }) {
     if (!r || r.phase !== "race" || drawing) return;
     setDrawing(true);
     try {
-      await writeRoom({ ...r, round: { ...r.round, pendingAt: Date.now() } });
+      // saves are not waited for: on a bad connection the race carries on here and
+      // the other screens catch up when it recovers
+      writeRoom({ ...r, round: { ...r.round, pendingAt: Date.now() } });
       for (let i = 3; i >= 1; i--) {
         sfx.tick();
         await new Promise((res) => setTimeout(res, 900));
@@ -1523,7 +1874,7 @@ function HostView({ name, resumeCode, onExit }) {
       rd.positions[suit] += 1;
       if (rd.positions[suit] > TRACK_LEN) {
         rd.winner = suit;
-        await writeRoom({ ...r2, phase: "results", round: rd });
+        writeRoom({ ...r2, phase: "results", round: rd });
         return;
       }
       // flip rule: once ALL four horses have reached the next face-down card's
@@ -1534,7 +1885,7 @@ function HostView({ name, resumeCode, onExit }) {
         rd.flipped += 1;
         rd.lastFlip = f;
       }
-      await writeRoom({ ...r2, round: rd });
+      writeRoom({ ...r2, round: rd });
     } finally {
       setDrawing(false);
     }
@@ -1553,6 +1904,8 @@ function HostView({ name, resumeCode, onExit }) {
   const betCount = currentBets.length;
   const flipDrink = !!room.rules?.flipDrink;
   const stage = landscape && room.phase === "race";
+  const night = isNight(room);
+  const nightMode = room.rules?.night || "off";
 
   return (
     <div className="hr-wrap">
@@ -1566,11 +1919,21 @@ function HostView({ name, resumeCode, onExit }) {
         <span className="hr-display" style={{ fontSize: 34, letterSpacing: ".18em" }}>{room.code}</span>
       </div>
 
+      {room.phase === "lobby" && (
+        <div style={{ display: "flex", alignItems: "center", gap: 16, background: C.turf, border: `1px solid ${C.rail}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+          <JoinQR code={room.code} size={132} />
+          <div style={{ lineHeight: 1.45 }}>
+            <b>Scan to join</b>
+            <div style={{ color: C.chalkDim, fontSize: 14, marginTop: 4 }}>Point a phone's camera at this, or go to {window.location.host} and type the code.</div>
+          </div>
+        </div>
+      )}
+
       {/* one track for every phase, so the 3D scene carries on between them.
           On a phone held sideways during a race it takes over the whole screen. */}
       <div className={stage ? "hr-landstage" : undefined}>
        <div className={stage ? "hr-landscreen" : undefined}>
-        <Track round={room.round} racing={room.phase === "race"} rules={room.rules} fill={stage}>
+        <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={night} fill={stage} overlay={<ReactionLayer items={rx} />}>
           {room.phase === "results" && <ResultBadge rider={rider} room={room} roster={players} />}
         </Track>
         {stage && (
@@ -1579,11 +1942,12 @@ function HostView({ name, resumeCode, onExit }) {
             {rider.betPlaced && (
               <div className="hr-land-tl hr-glass">You: {SUITS[rider.suit].sym} {rider.drinks} sips</div>
             )}
+            <ReactionBar react={react} side />
             <div className="hr-land-bl"><OddsRow round={room.round} label={false} /></div>
             <div className="hr-land-br">
               <DrawnCard round={room.round} size={60} />
               <button className="hr-btn" style={{ width: "auto", background: C.red, color: C.chalk, fontSize: 18, padding: "14px 20px", boxShadow: "0 4px 14px rgba(0,0,0,.45)" }}
-                disabled={drawing} onClick={drawCard}>
+                disabled={drawing || !!room.round.held} onClick={drawCard}>
                 🎴 Draw
               </button>
             </div>
@@ -1613,6 +1977,26 @@ function HostView({ name, resumeCode, onExit }) {
               borderRadius: 8, padding: "3px 10px", fontSize: 15,
             }}>
               {flipDrink ? "On" : "Off"}
+            </span>
+          </button>
+
+          {/* day / night */}
+          <button
+            onClick={() => { const k = Object.keys(NIGHT_MODES); writeRoom({ ...room, rules: { ...room.rules, night: k[(k.indexOf(nightMode) + 1) % k.length] } }); }}
+            style={{
+              display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
+              width: "100%", boxSizing: "border-box", marginTop: 8,
+              background: nightMode !== "off" ? "rgba(240,194,75,.15)" : C.turf,
+              border: `2px solid ${nightMode !== "off" ? C.tote : C.rail}`, borderRadius: 12,
+              padding: "12px 14px", color: C.chalk, fontFamily: "inherit", fontSize: 14, textAlign: "left", cursor: "pointer",
+            }}
+          >
+            <span>🌙 Night racing under the floodlights</span>
+            <span className="hr-display" style={{
+              background: nightMode !== "off" ? C.tote : C.turfDeep, color: nightMode !== "off" ? C.ink : C.chalkDim,
+              borderRadius: 8, padding: "3px 10px", fontSize: 15, whiteSpace: "nowrap",
+            }}>
+              {NIGHT_MODES[nightMode]}
             </span>
           </button>
 
@@ -1675,7 +2059,7 @@ function HostView({ name, resumeCode, onExit }) {
             <DrawnCard round={room.round} />
             <div style={{ flex: 1 }}>
               <button className="hr-btn" style={{ background: C.red, color: C.chalk, fontSize: 22, padding: "20px 16px" }}
-                disabled={drawing} onClick={drawCard}>
+                disabled={drawing || !!room.round.held} onClick={drawCard}>
                 🎴 Draw a card
               </button>
               <div style={{ textAlign: "center", color: C.chalkDim, fontSize: 13, marginTop: 8 }}>
@@ -1690,6 +2074,7 @@ function HostView({ name, resumeCode, onExit }) {
               )}
             </div>
           </div>
+          <ReactionBar react={react} />
           <div style={{ marginTop: 18 }}><BetsBoard players={players} round={room.round} meId={rider.id} /></div>
         </>
       )}
@@ -1698,6 +2083,7 @@ function HostView({ name, resumeCode, onExit }) {
         <>
           {/* the host's own result + sip hand-out */}
           <RiderResults rider={rider} room={room} roster={players} compact />
+          <ReactionBar react={react} />
 
           <div style={{ margin: "16px 0" }}>
             <div style={{ fontSize: 13, color: C.chalkDim, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 8 }}>
@@ -1723,10 +2109,11 @@ function HostView({ name, resumeCode, onExit }) {
               );
             })}
           </div>
-          <button className="hr-btn" style={{ background: C.tote, color: C.ink }}
-            onClick={() => writeRoom({ ...room, phase: "betting", round: freshRound(room.round.roundId + 1) })}>
+          <button className="hr-btn" style={{ background: C.tote, color: C.ink }} disabled={drawing} onClick={raceAgain}>
             Race again
           </button>
+          <ShareWinner room={room} players={players} />
+          <Leaderboard players={players} meId={rider.id} />
         </>
       )}
 
@@ -1745,48 +2132,15 @@ function HostView({ name, resumeCode, onExit }) {
 /* ================================================================ */
 
 function BigScreenView({ code, onExit }) {
-  const [room, setRoom] = useState(null);
-  const [players, setPlayers] = useState([]);
-  const [gone, setGone] = useState(false);
+  const { room: raw, status } = useRoomFeed(code);
+  const room = useHeldRoom(raw);
+  const roster = useRoster(code);
+  const players = useMemo(() => withTotals(roster, room), [roster, room]);
+  const { items: rx } = useReactions(code, "");
 
   useRaceSfx(room);
 
-  // poll room
-  useEffect(() => {
-    let live = true;
-    const load = async () => {
-      const r = await sGet(roomKey(code));
-      if (!live) return;
-      if (!r) { setGone(true); return; }
-      setRoom(r);
-    };
-    load();
-    const unsub = subscribeKey(roomKey(code), (v) => { if (live && v) setRoom(v); });
-    const t = setInterval(load, 8000); // realtime does the work; poll is a safety net
-    return () => { live = false; unsub(); clearInterval(t); };
-  }, [code]);
-
-  // poll players
-  useEffect(() => {
-    let live = true;
-    const load = async () => {
-      const ps = await loadRoster(code);
-      if (live) setPlayers(ps);
-    };
-    load();
-    const unsub = subscribePrefix(`hr:${code}:p:`, load);
-    const t = setInterval(load, 8000);
-    return () => { live = false; unsub(); clearInterval(t); };
-  }, [code]);
-
-  if (gone) return (
-    <div className="hr-wrap" style={{ textAlign: "center", paddingTop: 60 }}>
-      <ToteHeader sub="Hmm" />
-      <p>No race found for code <b>{code}</b>.</p>
-      <button className="hr-btn" style={{ background: C.tote, color: C.ink }} onClick={onExit}>Back</button>
-    </div>
-  );
-  if (!room) return <div className="hr-bigwrap" style={{ textAlign: "center", paddingTop: 80 }}>Finding the track…</div>;
+  if (!room) return <FindingRoom code={code} status={status} onExit={onExit} />;
 
   const phaseLabel =
     room.phase === "lobby" ? "Riders joining" :
@@ -1797,6 +2151,7 @@ function BigScreenView({ code, onExit }) {
 
   return (
     <div>
+      <ReactionLayer items={rx} tv />
       {room.phase === "lobby" ? (
         <div className="hr-bigwrap">
       {/* header */}
@@ -1805,16 +2160,17 @@ function BigScreenView({ code, onExit }) {
           <div className="hr-display" style={{ fontSize: 56, color: C.tote, lineHeight: 1 }}>Horse Race</div>
           <div style={{ color: C.chalkDim, fontSize: 15, letterSpacing: ".14em", textTransform: "uppercase" }}>{phaseLabel}</div>
         </div>
-        <div style={{ background: C.tote, color: C.ink, borderRadius: 16, padding: "10px 22px", textAlign: "center" }}>
-          <div style={{ fontWeight: 800, fontSize: 12, textTransform: "uppercase", letterSpacing: ".12em" }}>Join with code</div>
-          <div className="hr-display" style={{ fontSize: 46, letterSpacing: ".2em", lineHeight: 1.05 }}>{room.code}</div>
-        </div>
       </div>
 
         <div style={{ textAlign: "center", padding: "30px 0" }}>
-          <div style={{ width: 180, height: 130, margin: "0 auto" }}><Horse s="H" galloping /></div>
-          <div className="hr-display" style={{ fontSize: 34, color: C.chalk, marginBottom: 20 }}>
-            Grab your phone and join with code <span style={{ color: C.tote }}>{room.code}</span>
+          <div className="hr-tvjoin">
+            <JoinQR code={room.code} size={300} />
+            <div>
+              <div style={{ width: 180, height: 130, margin: "0 auto" }}><Horse s="H" galloping /></div>
+              <div className="hr-display" style={{ fontSize: 40, color: C.chalk, lineHeight: 1.1 }}>Scan to join</div>
+              <div style={{ color: C.chalkDim, fontSize: 18, margin: "8px 0 12px" }}>or go to <b style={{ color: C.chalk }}>{window.location.host}</b> and enter</div>
+              <div className="hr-display" style={{ display: "inline-block", background: C.tote, color: C.ink, borderRadius: 16, padding: "4px 14px 8px 26px", fontSize: 72, letterSpacing: ".2em", lineHeight: 1.05 }}>{room.code}</div>
+            </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "center" }}>
             {players.map((p) => (
@@ -1829,7 +2185,7 @@ function BigScreenView({ code, onExit }) {
       ) : (
         /* the track fills the screen; the board and the dealt card float over it */
         <div className="hr-stage">
-          <Track round={room.round} racing={room.phase === "race"} rules={room.rules} big fill lift={1.7} />
+          <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={isNight(room)} big fill lift={1.7} />
           <aside className="hr-stage-board hr-glass">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, marginBottom: 10 }}>
               <span className="hr-display" style={{ fontSize: 24, color: C.tote, lineHeight: 1, whiteSpace: "nowrap" }}>Horse Race</span>
@@ -1924,7 +2280,11 @@ function BigScreenView({ code, onExit }) {
             <div style={{ background: C.tote, color: C.ink, borderRadius: 14, padding: "7px 18px", textAlign: "center", boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}>
               <div style={{ fontWeight: 800, fontSize: 11, textTransform: "uppercase", letterSpacing: ".12em" }}>Join with code</div>
               <div className="hr-display" style={{ fontSize: 36, letterSpacing: ".2em", lineHeight: 1.05 }}>{room.code}</div>
+              {room.phase === "betting" && <div style={{ margin: "4px 0 5px" }}><JoinQR code={room.code} size={132} /></div>}
             </div>
+            {(room.phase === "results" || (room.phase === "betting" && room.round.roundId > 1)) && (
+              <Leaderboard players={players} limit={6} style={{ marginTop: 0, width: 310, boxSizing: "border-box", background: "rgba(7,48,30,.86)", borderColor: "rgba(255,255,255,.16)" }} />
+            )}
             {room.phase === "race" && (
               <div className="hr-glass" style={{ padding: "8px 12px 12px" }}>
                 <DrawnCard round={room.round} big />
@@ -1955,9 +2315,11 @@ function BigScreenView({ code, onExit }) {
 /* ================================================================ */
 
 function PlayerView({ code, name, onExit }) {
-  const [room, setRoom] = useState(null);
-  const [gone, setGone] = useState(false);
-  const [roster, setRoster] = useState([]);
+  const { room: raw, status } = useRoomFeed(code);
+  const room = useHeldRoom(raw);
+  const everyone = useRoster(code, !!room && room.phase !== "lobby");
+  const roster = useMemo(() => withTotals(everyone, room), [everyone, room]);
+  const { items: rx, react } = useReactions(code, name);
 
   const rider = useRider(code, name, room);
   const landscape = useLandscapePhone();
@@ -1965,43 +2327,7 @@ function PlayerView({ code, name, onExit }) {
   const myWin = room?.phase === "results" ? (rider.betPlaced ? rider.suit === room.round.winner : null) : "spect";
   useRaceSfx(room, myWin);
 
-  // poll the room — read-only; realtime does the heavy lifting
-  useEffect(() => {
-    let live = true;
-    const load = async () => {
-      const r = await sGet(roomKey(code));
-      if (!live) return;
-      if (!r) { setGone(true); return; }
-      setRoom(r);
-    };
-    load();
-    const unsub = subscribeKey(roomKey(code), (v) => { if (live && v) setRoom(v); });
-    const t = setInterval(load, 8000); // realtime does the work; poll is a safety net
-    return () => { live = false; unsub(); clearInterval(t); };
-  }, [code]);
-
-  // during results, watch the full roster (to pick targets + see sips sent to you)
-  useEffect(() => {
-    if (!room || room.phase === "lobby") return;
-    let live = true;
-    const load = async () => {
-      const ps = await loadRoster(code);
-      if (live) setRoster(ps);
-    };
-    load();
-    const unsub = subscribePrefix(`hr:${code}:p:`, load);
-    const t = setInterval(load, 8000);
-    return () => { live = false; unsub(); clearInterval(t); };
-  }, [room?.phase === "lobby", !room, code]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  if (gone) return (
-    <div className="hr-wrap" style={{ textAlign: "center", paddingTop: 60 }}>
-      <ToteHeader sub="Hmm" />
-      <p>No race found for code <b>{code}</b>. Double-check it with your host.</p>
-      <button className="hr-btn" style={{ background: C.tote, color: C.ink }} onClick={onExit}>Back</button>
-    </div>
-  );
-  if (!room) return <div className="hr-wrap" style={{ textAlign: "center", paddingTop: 80 }}>Finding the track…</div>;
+  if (!room) return <FindingRoom code={code} status={status} onExit={onExit} />;
 
   return (
     <div className="hr-wrap">
@@ -2030,7 +2356,7 @@ function PlayerView({ code, name, onExit }) {
       {(room.phase === "race" || room.phase === "results") && (
         <div className={stage ? "hr-landstage" : undefined}>
          <div className={stage ? "hr-landscreen" : undefined}>
-          <Track round={room.round} racing={room.phase === "race"} rules={room.rules} fill={stage}>
+          <Track round={room.round} racing={room.phase === "race"} rules={room.rules} night={isNight(room)} fill={stage} overlay={<ReactionLayer items={rx} />}>
             {room.phase === "results" && <ResultBadge rider={rider} room={room} roster={roster} />}
           </Track>
           {stage && (
@@ -2039,6 +2365,7 @@ function PlayerView({ code, name, onExit }) {
               {rider.betPlaced && (
                 <div className="hr-land-tl hr-glass">You: {SUITS[rider.suit].sym} {rider.drinks} sips</div>
               )}
+              <ReactionBar react={react} side />
               <div className="hr-land-bl"><OddsRow round={room.round} label={false} /></div>
               <div className="hr-land-br"><DrawnCard round={room.round} size={60} /></div>
             </>
@@ -2058,6 +2385,7 @@ function PlayerView({ code, name, onExit }) {
               </div>
             )}
           </div>
+          <ReactionBar react={react} />
           <div style={{ marginTop: 18 }}><BetsBoard players={roster} round={room.round} meId={rider.id} /></div>
         </>
       )}
@@ -2068,6 +2396,9 @@ function PlayerView({ code, name, onExit }) {
           <p style={{ color: C.chalkDim, fontSize: 14, textAlign: "center", animation: "pulse 1.6s infinite", marginTop: 14 }}>
             Waiting for the host to start the next race…
           </p>
+          <ReactionBar react={react} />
+          <ShareWinner room={room} players={roster} />
+          <Leaderboard players={roster} meId={rider.id} />
         </div>
       )}
 
@@ -2084,11 +2415,20 @@ function PlayerView({ code, name, onExit }) {
 
 export default function App() {
   const [screen, setScreen] = useState("home"); // home | host | player | resume | bigscreen
-  const [joinCode, setJoinCode] = useState("");
-  const [name, setName] = useState("");
+  // a scanned QR code opens the site as /?join=CODE
+  const [invite, setInvite] = useState(() => {
+    const c = (new URLSearchParams(window.location.search).get("join") || "").toUpperCase();
+    return /^[A-Z]{4}$/.test(c) ? c : "";
+  });
+  const [joinCode, setJoinCode] = useState(invite);
+  const [name, setName] = useState(() => { try { return localStorage.getItem("hr-name") || ""; } catch { return ""; } });
   const [resumeCode, setResumeCode] = useState("");
   const [flatHome, setFlatHome] = useState(false);
-  const exit = () => { setScreen("home"); setJoinCode(""); setResumeCode(""); };
+  const setUrl = (code) => { try { window.history.replaceState({}, "", code ? `/?join=${code}` : "/"); } catch { /* fine */ } };
+  const exit = () => { setScreen("home"); setJoinCode(""); setResumeCode(""); setInvite(""); setUrl(""); };
+  const saveName = () => { try { localStorage.setItem("hr-name", name.trim()); } catch { /* private browsing */ } };
+  // the address keeps the code, so an accidental refresh is one tap from being back in
+  const join = () => { saveName(); setUrl(joinCode); setInvite(joinCode); setScreen("player"); };
 
   // unlock audio on the first tap anywhere (browser autoplay policy)
   useEffect(() => {
@@ -2120,6 +2460,7 @@ export default function App() {
     <div className="hr-root">
       <Styles />
       <SoundToggle />
+      {screen !== "home" && <NetBanner hosting={screen === "host" || screen === "resume"} />}
       {screen === "home" && (
         <div className="hr-homewrap">
           <div className="hr-hero">
@@ -2161,15 +2502,25 @@ export default function App() {
               <div className="hr-mark">Bet in sips. Blame the deck.</div>
               <h1 className="hr-display hr-h1">Race the room</h1>
               {/* name is required for both paths, so it sits above them */}
+              {invite && <div className="hr-invite">🏇 You're joining race <b>{invite}</b></div>}
               <div className="hr-namewrap">
                 <input className="hr-field" placeholder="Your name" value={name} maxLength={16}
-                  onChange={(e) => setName(e.target.value)} />
+                  onChange={(e) => setName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter" && invite && name.trim()) join(); }} />
               </div>
 
+              {invite ? (
+                <div style={{ maxWidth: 440, margin: "0 auto" }}>
+                  <button className="hr-cta hr-cta-gold" disabled={!name.trim()} onClick={join}>👥 Join the race</button>
+                  <div className="hr-resume">
+                    <button className="hr-linkbtn" onClick={exit}>Not this race? Host or enter a code →</button>
+                  </div>
+                </div>
+              ) : (
               <div className="hr-actions">
                 <div className="hr-card">
                   <div className="hr-cardlabel">Start a race</div>
-                  <button className="hr-cta hr-cta-mag" disabled={!name.trim()} onClick={() => setScreen("host")}>
+                  <button className="hr-cta hr-cta-mag" disabled={!name.trim()} onClick={() => { saveName(); setScreen("host"); }}>
                     👑 Host a party
                   </button>
                   <div className="hr-note">Hosts ride too — you deal the cards and bet.</div>
@@ -2184,7 +2535,7 @@ export default function App() {
                   onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))} />
               </div>
               <button className="hr-cta hr-cta-gold" style={{ marginBottom: 9 }}
-                disabled={joinCode.length !== 4 || !name.trim()} onClick={() => setScreen("player")}>
+                disabled={joinCode.length !== 4 || !name.trim()} onClick={join}>
                 👥 Join friends
               </button>
               <button className="hr-cta hr-cta-ghost" style={{ fontSize: 15, padding: "13px 18px" }}
@@ -2200,6 +2551,7 @@ export default function App() {
               </div>
                 </div>
               </div>
+              )}
             </div>
 
             <div className="hr-strip">
