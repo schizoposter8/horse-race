@@ -13,7 +13,7 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { HORSES_HD } from "./horsesHD.js";
+import { HORSES_HD, RIG } from "./horsesHD.js";
 
 const SUIT_KEYS = ["S", "H", "D", "C"];
 const SUIT_SYM = { S: "♠", H: "♥", D: "♦", C: "♣" };
@@ -300,41 +300,71 @@ function peopleTexture(seed, standing) {
   const hair = ["#2B1D14", "#4A3220", "#7A5430", "#C49A56", "#8E8A86", "#171310"];
   const shirt = ["#E9E5DC", "#D3D9DF", "#4A5568", "#8A5A5C", "#B9A57A", "#7C909F", "#C9A5A8", "#8E9A84", "#3A3C42", "#D8CCB6", "#A27A66", "#77707F", "#F0EDE6", "#A9B4BE"];
   const pick = (a) => a[Math.floor(r() * a.length)];
-  return canvasTex(2048, 128, (g, w, h) => {
-    const gap = standing ? 30 : 25;
-    for (let x = 14; x < w - 14; x += gap + (r() - 0.5) * 9) {
-      if (r() < (standing ? 0.22 : 0.05)) continue;
-      const top = 12 + r() * (standing ? 18 : 24), sk = pick(skin), sh = pick(shirt), k = 0.94 + r() * 0.12;
-      const shoulder = (standing ? 10.5 : 12) * k, neck = top + 21 * k, hip = standing ? 82 : h;
-      if (standing) { g.fillStyle = pick(["#2A3040", "#4B5A70", "#CDBFA3", "#1F1F22", "#7A6A55"]); g.fillRect(x - 8, hip - 2, 7, h); g.fillRect(x + 1, hip - 2, 7, h); }
-      // body, shaded down one side
-      g.fillStyle = sh; g.beginPath();
-      g.moveTo(x - 3, neck - 3); g.bezierCurveTo(x - 5, neck + 2, x - shoulder, neck + 1, x - shoulder, neck + 14);
-      g.lineTo(x - shoulder - 1, neck + 34); g.lineTo(x - shoulder + 4, hip); g.lineTo(x + shoulder - 4, hip); g.lineTo(x + shoulder + 1, neck + 34);
-      g.lineTo(x + shoulder, neck + 14); g.bezierCurveTo(x + shoulder, neck + 1, x + 5, neck + 2, x + 3, neck - 3); g.fill();
-      g.strokeStyle = "rgba(0,0,0,.2)"; g.lineWidth = 1.4;    // the line of each arm
-      g.beginPath(); g.moveTo(x - shoulder + 4, neck + 14); g.lineTo(x - shoulder + 5, neck + 40); g.moveTo(x + shoulder - 4, neck + 14); g.lineTo(x + shoulder - 5, neck + 40); g.stroke();
-      g.fillStyle = "rgba(0,0,0,.17)"; g.fillRect(x - shoulder + 1, neck + 6, shoulder * 0.8, hip - neck);
-      if (r() < 0.3) { g.fillStyle = "rgba(255,255,255,.75)"; g.fillRect(x - 2, neck, 4, 20); }
-      if (r() < 0.24) {                                     // an arm in the air
-        const d = r() > 0.5 ? 1 : -1; g.strokeStyle = sh; g.lineWidth = 7; g.lineCap = "round";
-        g.beginPath(); g.moveTo(x + d * (shoulder - 2), neck + 8); g.lineTo(x + d * (shoulder + 5), top + 4); g.stroke();
-        g.fillStyle = sk; g.beginPath(); g.arc(x + d * (shoulder + 6), top, 3.6, 0, 7); g.fill();
+  // softened a touch, the way a camera focused on the horses would see them
+  return canvasTex(2048, 128, (out, w, h) => {
+    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+    const g = cv.getContext("2d");
+    const blob = (x, y, rx, ry) => { g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, 7); g.fill(); };
+    const person = (x, top, k, shade) => {
+      const sk = pick(skin), sh = pick(shirt), sw = (standing ? 9.6 : 11) * k, neck = top + 18.5 * k, hip = standing ? 80 : h + 4;
+      if (standing) {
+        g.fillStyle = pick(["#2A3040", "#4B5A70", "#B9AC94", "#1F1F22", "#6E6152"]);
+        const apart = 1 + r() * 3; g.fillRect(x - 7 - apart / 2, hip - 3, 7, h); g.fillRect(x + apart / 2, hip - 3, 7, h);
       }
-      g.fillStyle = sk; g.fillRect(x - 3, neck - 7, 6, 8);
-      g.beginPath(); g.ellipse(x, top + 9 * k, 7.2 * k, 8.6 * k, 0, 0, 7); g.fill();
-      g.fillStyle = "rgba(0,0,0,.14)"; g.beginPath(); g.ellipse(x - 3, top + 11 * k, 3.4, 6, 0, 0, 7); g.fill();
+      const lean = (r() - 0.5) * 5;
+      const body = () => {
+        g.beginPath(); g.moveTo(x + lean - 3, neck - 3);
+        g.bezierCurveTo(x + lean - 5, neck + 3, x - sw, neck + 1, x - sw, neck + 13); g.lineTo(x - sw * 0.86, hip); g.lineTo(x + sw * 0.86, hip);
+        g.lineTo(x + sw, neck + 13); g.bezierCurveTo(x + sw, neck + 1, x + lean + 5, neck + 3, x + lean + 3, neck - 3); g.closePath();
+      };
+      g.fillStyle = sh; body(); g.fill();
+      if (r() < 0.32) {                                     // open jacket over a pale shirt
+        g.fillStyle = "rgba(240,236,228,.8)"; g.beginPath(); g.moveTo(x + lean - 3, neck - 1); g.lineTo(x + lean + 3, neck - 1); g.lineTo(x, neck + 26); g.fill();
+      }
+      const gr = g.createLinearGradient(x - sw, 0, x + sw, 0);
+      gr.addColorStop(0, "rgba(0,0,0,.4)"); gr.addColorStop(0.45, "rgba(0,0,0,.06)"); gr.addColorStop(0.8, "rgba(255,255,255,.12)"); gr.addColorStop(1, "rgba(0,0,0,.16)");
+      g.fillStyle = gr; body(); g.fill();
+      // arms: down, raised, or holding something up in front
+      const act = r(), d = r() > 0.5 ? 1 : -1;
+      g.lineCap = "round"; g.lineWidth = 5.4 * k;
+      if (act < 0.16) {
+        const up = act < 0.05 ? [-1, 1] : [d];
+        up.forEach((q) => {
+          g.strokeStyle = sh; g.beginPath(); g.moveTo(x + q * sw * 0.8, neck + 8); g.lineTo(x + q * (sw + 3), top + 9); g.stroke();
+          g.fillStyle = sk; blob(x + q * (sw + 3.4), top + 4, 2.9, 3.6);
+        });
+      } else if (act < 0.42) {
+        g.strokeStyle = sh; g.beginPath(); g.moveTo(x - sw * 0.8, neck + 12); g.lineTo(x - 2, neck + 24); g.moveTo(x + sw * 0.8, neck + 12); g.lineTo(x + 2, neck + 24); g.stroke();
+        g.fillStyle = sk; blob(x, neck + 23, 3.6, 3);
+        g.fillStyle = pick(["#F4F1EA", "#1B1C20", "#E9D28A", "#F4F1EA"]); g.fillRect(x - 3, neck + 14, 6.5, 8);
+      }
+      // head, turned a little toward the horses
+      const hx = x + lean, hy = top + 8.5 * k;
+      g.fillStyle = sk; g.fillRect(hx - 2.6, neck - 7, 5.2, 7); blob(hx, hy, 5.9 * k, 7.6 * k);
+      g.fillStyle = "rgba(40,15,5,.26)"; blob(hx - 2.6, hy + 1, 3.2 * k, 6.4 * k);
       const t = r();
-      if (t < 0.26) {                                       // race-day hat with a band
-        g.fillStyle = pick(["#F4ECD8", "#E9C9CF", "#D9C08A", "#FFFFFF", "#31415E"]);
-        g.beginPath(); g.ellipse(x, top + 4, 14, 3.6, 0, 0, 7); g.fill();
-        g.beginPath(); g.ellipse(x, top + 1, 7.4, 6.4, 0, Math.PI, 0); g.fill();
-        g.fillStyle = pick(["#8C2F39", "#22262E", "#33486B"]); g.fillRect(x - 7.4, top, 14.8, 2.6);
+      if (t < 0.2) {
+        g.fillStyle = pick(["#EFE6D0", "#DDBFC3", "#CDB682", "#F3F0EA", "#3A4759"]);
+        blob(hx, hy - 4.4 * k, 11.5 * k, 2.9 * k); g.beginPath(); g.ellipse(hx, hy - 5 * k, 6.2 * k, 5.6 * k, 0, Math.PI, 0); g.fill();
+        g.fillStyle = "rgba(40,30,30,.55)"; g.fillRect(hx - 6.2 * k, hy - 6.6 * k, 12.4 * k, 1.8);
+      } else if (t < 0.34) {                                // a cap
+        g.fillStyle = pick(["#33415A", "#7F3B40", "#E8E4DA", "#2B2C30"]);
+        g.beginPath(); g.ellipse(hx, hy - 2.6 * k, 6.2 * k, 6 * k, 0, Math.PI, 0); g.fill(); g.fillRect(hx - 1, hy - 3.6 * k, 9 * k, 1.9);
       } else {
-        g.fillStyle = pick(hair); g.beginPath(); g.ellipse(x, top + 5 * k, 7.2 * k, 6.4 * k, 0, Math.PI * 0.94, Math.PI * 2.06); g.fill();
-        if (t > 0.62) { g.fillRect(x - 7.4 * k, top + 5, 2.8, 14); g.fillRect(x + 4.6 * k, top + 5, 2.8, 14); }
+        g.fillStyle = pick(hair); g.beginPath(); g.ellipse(hx - 0.6, hy - 2 * k, 6.5 * k, 6.7 * k, 0, Math.PI * 0.9, Math.PI * 2.02); g.fill();
+        if (t > 0.66) { g.beginPath(); g.ellipse(hx - 4.6 * k, hy + 3.4 * k, 3 * k, 8 * k, 0.1, 0, 7); g.fill(); }
       }
-    }
+      if (shade) { g.save(); g.globalCompositeOperation = "source-atop"; g.fillStyle = `rgba(34,30,38,${shade})`; g.fillRect(x - sw - 8, top - 8, sw * 2 + 16, h); g.restore(); }
+    };
+    // two ranks: a darker one behind, then the front one over it
+    const rank = (gap, y0, jitter, skip, k, shade) => {
+      for (let x = 16; x < w - 16; x += gap * (0.72 + r() * 0.56)) if (r() > skip) person(x, y0 + r() * jitter, k * (0.92 + r() * 0.15), shade);
+    };
+    if (standing) { rank(27, 6, 12, 0.3, 0.95, 0.24); rank(32, 12, 16, 0.3, 1, 0); }
+    else { rank(21, 4, 16, 0.08, 0.92, 0.24); rank(25, 24, 20, 0.12, 1, 0); }
+    const soft = document.createElement("canvas"); soft.width = w * 0.55; soft.height = h * 0.55;
+    const sg = soft.getContext("2d"); sg.imageSmoothingQuality = "high"; sg.drawImage(cv, 0, 0, soft.width, soft.height);
+    out.drawImage(soft, 0, 0, w, h); out.globalAlpha = 0.45; out.drawImage(cv, 0, 0); out.globalAlpha = 1;
   }, { repeat: true });
 }
 
@@ -608,22 +638,20 @@ function createScene(host, imgs, live) {
   const railMat = std({ color: 0xF7F7F4, roughness: 0.42 });
   const postGeo = keep(new THREE.CylinderGeometry(0.055, 0.055, 1.05, 6));
   const railOffs = [-(W / 2 + 0.35), W / 2 + 0.35];
-  const nPosts = 2 * 70;
-  const posts = new THREE.InstancedMesh(postGeo, railMat, nPosts);
   const dummy = new THREE.Object3D();
-  let pi = 0;
-  railOffs.forEach((off) => {
-    add(new THREE.TubeGeometry(new LapCurve(off, 1.05), 260, 0.085, 8, true), railMat).castShadow = true;
-    add(new THREE.TubeGeometry(new LapCurve(off, 0.6), 260, 0.045, 5, true), railMat).castShadow = true;
+  const innerRail = new THREE.Group();                    // hidden on the start page, where it would cross the horses' legs
+  scene.add(innerRail);
+  railOffs.forEach((off, side) => {
+    const to = side ? scene : innerRail;
+    add(new THREE.TubeGeometry(new LapCurve(off, 1.05), 260, 0.085, 8, true), railMat, to).castShadow = true;
+    add(new THREE.TubeGeometry(new LapCurve(off, 0.6), 260, 0.045, 5, true), railMat, to).castShadow = true;
+    const posts = new THREE.InstancedMesh(postGeo, railMat, 70);
     for (let i = 0; i < 70; i++) {
       const p = pt((i / 70) * L, off);
-      dummy.position.set(p.x, 0.525, p.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix(); posts.setMatrixAt(pi++, dummy.matrix);
+      dummy.position.set(p.x, 0.525, p.z); dummy.updateMatrix(); posts.setMatrixAt(i, dummy.matrix);
     }
+    posts.castShadow = true; posts.frustumCulled = false; to.add(posts);
   });
-  posts.instanceMatrix.needsUpdate = true;
-  posts.castShadow = true; posts.frustumCulled = false;
-  scene.add(posts);
 
   // ---- the wire: checkered line and a finish arch ----
   const checker = keep(checkerTexture(16, 2));
@@ -658,15 +686,15 @@ function createScene(host, imgs, live) {
   crowdTex.forEach((t) => { t.wrapT = THREE.ClampToEdgeWrapping; });
   const crowdRows = [];
   const personMat = (map, color) => lam({ map, color, alphaTest: 0.5 });
-  const rowMats = Array.from({ length: 9 }, (_, i) => personMat(crowdTex[i % 3], new THREE.Color().setScalar(1 - i * 0.035)));
+  const rowMats = Array.from({ length: 14 }, (_, i) => personMat(crowdTex[i % 3], new THREE.Color().setScalar(1.06 - i * 0.03)));
   const planeRow = (w, h, shift, tiles) => {
     const g = new THREE.PlaneGeometry(w, h), uv = g.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * tiles + shift);
     return g;
   };
-  for (let i = 0; i < 9; i++) {
-    const y = 0.85 + i * 0.78, z = 1.3 + i * 0.68;
-    box(SW, 0.78, 0.72, stone, 0, y - 0.39, z + 0.3);
+  for (let i = 0; i < 14; i++) {
+    const y = 0.85 + i * 0.49, z = 1.3 + i * 0.42;
+    box(SW, 0.49, 0.46, stone, 0, y - 0.245, z + 0.2);
     const row = cast(add(planeRow(SW - 0.4, 1.35, i * 0.37, 1.13), rowMats[i], stand), false);
     row.position.set(0, y + 0.42, z); row.rotation.y = Math.PI;
     crowdRows.push({ m: row, y: y + 0.42, p: i * 1.9 });
@@ -774,40 +802,18 @@ function createScene(host, imgs, live) {
 
   // ---- horses ----
   const loader = new THREE.TextureLoader();
-  const unit = keep(new THREE.PlaneGeometry(1, 1, 36, 24)); unit.translate(0, 0.5, 0);
-  // The photos are stills, so the gallop is made by bending them: the fore and
-  // hind legs swing in turn, the tail streams and the neck reaches.
-  const GAIT = `
-    float leg = smoothstep(0.38, 0.0, transformed.y);
-    float fore = smoothstep(-0.10, 0.22, transformed.x);
-    float swing = mix(sin(uStride + 2.3), sin(uStride), fore);
-    transformed.x += uGait * swing * leg * leg * 0.085;
-    transformed.y += uGait * max(0.0, cos(uStride + (1.0 - fore) * 2.3)) * leg * 0.045;
-    float tail = smoothstep(-0.27, -0.5, transformed.x) * smoothstep(0.25, 0.45, transformed.y);
-    transformed.y += uGait * sin(uStride * 0.9 - transformed.x * 9.0) * tail * 0.05;
-    float neck = smoothstep(0.16, 0.5, transformed.x) * smoothstep(0.42, 0.7, transformed.y);
-    transformed.x += uGait * sin(uStride + 0.6) * neck * 0.014;
-    transformed.y += uGait * cos(uStride + 0.6) * neck * 0.022;`;
-  const bend = (mat, u) => {
-    mat.onBeforeCompile = (sh) => {
-      sh.uniforms.uStride = u.uStride; sh.uniforms.uGait = u.uGait;
-      sh.vertexShader = "uniform float uStride;\nuniform float uGait;\n" +
-        sh.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>" + GAIT);
-    };
-    return mat;
-  };
   const shadowTex = keep(softDot("rgba(0,0,0,.5)", "rgba(0,0,0,0)"));
   const ringGeo = keep(new THREE.RingGeometry(1.5, 1.9, 40));
   const horses = {};
   SUIT_KEYS.forEach((s, i) => {
-    const tex = loader.load(HORSES_HD[s] || imgs[s], (t) => { h.aspect = t.image.width / t.image.height; });
+    const rig = makeHorse(s); keep(rig.geo);
+    const tex = loader.load(HORSES_HD[s], () => { h.ready = true; });
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4; keep(tex);
-    const u = { uStride: { value: 0 }, uGait: { value: 0 } };
-    const mesh = new THREE.Mesh(unit, bend(basic({ map: tex, color: 0xFFF8EC, transparent: true, alphaTest: 0.2, toneMapped: false }), u));
-    mesh.castShadow = true;
-    mesh.customDepthMaterial = bend(keep(new THREE.MeshDepthMaterial({
+    const mesh = new THREE.Mesh(rig.geo, basic({ map: tex, color: 0xFFF8EC, transparent: true, alphaTest: 0.2, toneMapped: false }));
+    mesh.castShadow = true; mesh.frustumCulled = false;
+    mesh.customDepthMaterial = keep(new THREE.MeshDepthMaterial({
       depthPacking: THREE.RGBADepthPacking, map: tex, alphaTest: 0.5, side: THREE.DoubleSide,
-    })), u);
+    }));
     mesh.rotation.order = "YXZ";
     const shadow = new THREE.Mesh(keep(new THREE.PlaneGeometry(1, 1)),
       basic({ map: shadowTex, transparent: true, depthWrite: false }));
@@ -819,7 +825,7 @@ function createScene(host, imgs, live) {
     shadow.renderOrder = 3;
     scene.add(shadow, ring, mesh, badge);
     const h = {
-      s, mesh, shadow, badge, ring, u, stride: i * 1.7, gait: 0, dustDue: 0, aspect: 1.45, facing: 1,
+      s, mesh, shadow, badge, ring, rig, ready: false, stride: i * 1.7, gait: 0, rear: 0, dustDue: 0, aspect: rig.aspect, facing: 1,
       cur: 0, from: 0, to: 0, target: null, t0: 0, moving: 0,
       stumbleAt: -99, phase: i * 1.7, pos: new THREE.Vector3(), d: 0,
     };
@@ -1026,9 +1032,9 @@ function createScene(host, imgs, live) {
       const idle = !home && racing && !round.winner && !h.moving;
       h.stride += slow * 13;
       const stride = h.stride;
-      h.gait += ((h.moving ? 1 : 0) - h.gait) * Math.min(1, dt * 7);
-      h.u.uStride.value = stride; h.u.uGait.value = h.gait;
-      const bob = h.moving ? (0.5 + 0.5 * Math.sin(stride - 0.8)) * 0.22 : idle ? Math.abs(Math.sin(now * 5 + h.phase)) * 0.04 : 0;
+      h.gait += ((h.moving ? 1 : 0) - h.gait) * Math.min(1, dt * (h.moving ? 14 : 5));
+      h.rear += ((won ? 1 : 0) - h.rear) * Math.min(1, dt * 5);
+      const bob = 0;
       h.pos.set(p.x, bob, p.z);
 
       // face the way it is running, as seen from this camera
@@ -1043,13 +1049,14 @@ function createScene(host, imgs, live) {
       const near = THREE.MathUtils.clamp(camPos.distanceTo(tmpV2.set(p.x, 1.6, p.z)) / camPos.distanceTo(tmpV), 0.75, 1.3);
       const hgt = (home ? HORSE_H.home : HORSE_H.race) * HORSE_FIT[s] * near;
       h.mesh.position.copy(h.pos);
-      h.mesh.scale.set(h.facing * hgt * h.aspect, hgt, 1);
+      h.mesh.scale.set(h.facing * hgt, hgt, 1);
       h.mesh.rotation.y = Math.atan2(camPos.x - p.x, camPos.z - p.z);
-      let roll = h.moving ? Math.sin(stride + 0.5) * 0.03 : 0;
+      let roll = h.gait * Math.sin(stride - 0.4) * 0.028;       // rocks from hind feet to fore
       const st = now - h.stumbleAt;
       if (st > 0 && st < 0.7) roll -= Math.sin((st / 0.7) * Math.PI) * 0.26;       // pitch forward
       if (won) roll += (0.5 - 0.5 * Math.cos(Math.min(1, (now % 2.6) / 1.2) * Math.PI * 2)) * 0.2; // rear up
       h.mesh.rotation.z = roll * h.facing;
+      h.rig.pose(h.gait, stride / (Math.PI * 2), now + h.phase, won ? h.rear * step01(0.02, 0.12, roll) : 0, slow);
 
       h.shadow.position.set(p.x, 0.06, p.z);
       h.shadow.scale.set(hgt * h.aspect * 0.8, 0.9, 1);
@@ -1097,6 +1104,7 @@ function createScene(host, imgs, live) {
       b.mesh.rotation.y = Math.atan2(camPos.x - b.mesh.position.x, camPos.z - b.mesh.position.z) + ease(b.spin) * Math.PI * 2;
       b.mesh.visible = !home;
     });
+    innerRail.visible = !home && !round.winner;            // nor should it cross the winner's
     boardPoles.forEach((m) => { m.visible = !home; });
     laneMarks.forEach((m) => { m.visible = !home; });
 
@@ -1111,7 +1119,7 @@ function createScene(host, imgs, live) {
       const band = host.clientHeight < 340;
       const p = pt(homeD + 1.6, 0);
       if (band) dolly(p, 15, 3.0, 1.5);
-      else dolly(p, narrow ? 27 : 24, 3.0, narrow ? 7.2 : 6.8);
+      else dolly(p, narrow ? 25 : 21.5, 3.2, narrow ? 6.9 : 6.2);
       rate = 5;
     } else if (held) {
       // the finish-line camera: low, just past the wire, looking along the noses
@@ -1175,6 +1183,171 @@ function createScene(host, imgs, live) {
 
 /** Fills its parent, which must be positioned and have a size.
  *  onFail is called if this device cannot draw 3D, so the caller can fall back. */
+/* ---------------- how a horse moves ----------------
+   Each photo has been cut at its real joints into a body and four legs. The
+   joints are driven through a gallop: every leg lands reaching forward, passes
+   under the body, pushes off behind, then folds and swings through. Angles are
+   in degrees from straight down, positive toward the head.
+   Columns: point in the stride, forearm/thigh, cannon bone, hoof. */
+const FORE_GAIT = [
+  [0, 30, 30, 60], [0.06, 18, 16, 46], [0.13, -2, -4, 42], [0.2, -24, -28, 24], [0.26, -34, -44, -8],
+  [0.35, -30, -86, -98], [0.47, -4, -106, -150], [0.6, 28, -72, -125], [0.72, 50, -16, -60], [0.82, 54, 28, 2], [0.92, 44, 42, 48],
+];
+const HIND_GAIT = [
+  [0, 6, 36, 64], [0.06, -4, 24, 46], [0.13, -16, 6, 42], [0.2, -34, -20, 24], [0.26, -44, -36, -8],
+  [0.35, -48, -36, -66], [0.46, -38, 18, -52], [0.6, -14, 58, 0], [0.72, 6, 68, 25], [0.83, 14, 60, 45], [0.92, 13, 49, 60],
+];
+// a left-lead gallop: hind, hind, fore, fore, then all four off the ground
+const FOOTFALL = { fh: 0, nh: 0.14, ff: 0.3, nf: 0.45 };
+const STANCE = 0.27, RAD = Math.PI / 180;
+const step01 = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+/** A smooth curve through a gait table (it wraps round). */
+function gaitAt(table, t, out) {
+  const n = table.length;
+  let i = n - 1;
+  while (i > 0 && table[i][0] > t) i -= 1;
+  const at = (k) => table[(k + n) % n], when = (k) => at(k)[0] + Math.floor(k / n);
+  const t1 = when(i), t2 = when(i + 1), u = (t - t1) / (t2 - t1);
+  for (let c = 1; c < 4; c++) {
+    const p1 = at(i)[c], p2 = at(i + 1)[c];
+    const m1 = ((p2 - at(i - 1)[c]) / (t2 - when(i - 1))) * (t2 - t1), m2 = ((at(i + 2)[c] - p1) / (when(i + 2) - t1)) * (t2 - t1);
+    const u2 = u * u, u3 = u2 * u;
+    out[c - 1] = (2 * u3 - 3 * u2 + 1) * p1 + (u3 - 2 * u2 + u) * m1 + (3 * u2 - 2 * u3) * p2 + (u3 - u2) * m2;
+  }
+  return out;
+}
+
+/** Builds the jointed horse. Units: 1 = the height of the picture, ground at 0. */
+function makeHorse(s) {
+  const R = RIG[s], H = R.h, asp = R.w / H;
+  const ux = (x) => (x / R.w - 0.5) * asp, uy = (y) => -y / H;
+  const J = {};
+  Object.keys(R.joints).forEach((k) => { J[k] = R.joints[k].map(([x, y]) => [(x - 0.5) * asp, -y * asp]); });
+  const ang = (a, b) => Math.atan2(b[0] - a[0], a[1] - b[1]);
+  const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const legs = {};
+  Object.keys(J).forEach((k) => {
+    const [P, K, F, T] = J[k];
+    legs[k] = {
+      P, K, F, T, rest: [ang(P, K), ang(K, F), ang(F, T)], l: [len(P, K), len(K, F), len(F, T)],
+      now: [0, 0, 0], k: [0, 0], f: [0, 0], t: [0, 0], dy: 0, down: false,
+    };
+  });
+  const tuck = -0.022 * asp;                               // sets the far foreleg back under the chest
+  // how far down each leg reaches when the horse stands; the legs are evened up
+  // so all four hooves meet the ground together
+  const STAND = { f: [3, 0, 42], h: [-13, 1, 42] };
+  const reach = (k) => { const g = legs[k], a = STAND[k[1] === "f" ? "f" : "h"]; return g.P[1] - g.l[0] * Math.cos(a[0] * RAD) - g.l[1] * Math.cos(a[1] * RAD) - g.l[2] * Math.cos(a[2] * RAD); };
+  const ground = (reach("nh") + reach("nf")) / 2;
+  Object.keys(legs).forEach((k) => { legs[k].dy = ground - reach(k); });
+
+  const px = [], py = [], uv = [], idx = [], part = [];
+  const vert = (x, y, u, v, m) => { px.push(ux(x)); py.push(uy(y)); uv.push(u / R.w, 1 - v / R.t); part.push(m); return px.length - 1; };
+  const piece = (leg, name) => {
+    const [, , x, y, w, h, u, v] = R.pieces.find((q) => q[0] === leg && q[1] === name), m = [leg, name];
+    const a = vert(x, y, u, v, m), b = vert(x + w, y, u + w, v, m), c = vert(x, y + h, u, v + h, m), d = vert(x + w, y + h, u + w, v + h, m);
+    idx.push(a, c, b, b, c, d);
+  };
+  ["fh", "ff"].forEach((l) => ["foot", "cannon", "upper"].forEach((n) => piece(l, n)));
+  const b0 = px.length, NX = 56, NY = 38;
+  for (let j = 0; j <= NY; j++) for (let i = 0; i <= NX; i++) { const x = (i / NX) * R.w, y = (j / NY) * H; vert(x, y, x, y, null); }
+  const nB = px.length - b0;
+
+  // how much each point of the body follows the thigh, forearm, tail, neck, rider
+  const wt = { nh: new Float32Array(nB), nf: new Float32Array(nB), tail: new Float32Array(nB), neck: new Float32Array(nB), rider: new Float32Array(nB) };
+  const dock = { S: 0.262, H: 0.252, D: 0.272, C: 0.248 }[s];
+  const D = [(dock - 0.5) * asp, -(s === "H" ? 0.31 : 0.27) * asp], N = [(0.72 - 0.5) * asp, -0.27 * asp];
+  for (let q = 0; q < nB; q++) {
+    const X = px[b0 + q] / asp + 0.5, Y = -py[b0 + q] / asp;
+    ["nh", "nf"].forEach((l) => {
+      const [P, K] = R.joints[l], ll = Math.hypot(K[0] - P[0], K[1] - P[1]), dx = (K[0] - P[0]) / ll, dy = (K[1] - P[1]) / ll;
+      const along = ((X - P[0]) * dx + (Y - P[1]) * dy) / ll, across = Math.abs((X - P[0]) * dy - (Y - P[1]) * dx);
+      wt[l][q] = step01(-0.15, 0.62, along) * Math.max(1 - step01(0.05, 0.1, across), step01(0.35, 0.7, along) * (1 - step01(0.12, 0.17, across)));
+    });
+    wt.tail[q] = X < dock + 0.012 && Y < 0.46 ? step01(dock + 0.012, dock - 0.05, X) : 0;
+    wt.neck[q] = step01(0.7, 0.88, X) * (1 - step01(0.3, 0.42, Y));
+    wt.rider[q] = step01(0.22, 0.12, Y) * step01(0.43, 0.48, X) * (1 - step01(0.68, 0.76, X));
+  }
+  // cells that move with a leg are drawn after the rest, so a leg passes over the belly
+  const cells = [];
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) { const q = j * (NX + 1) + i; cells.push([wt.nh[q] + wt.nf[q], q]); }
+  cells.sort((a, b) => a[0] - b[0]).forEach(([, q]) => { const a = b0 + q, b = a + 1, c = a + NX + 1, d = c + 1; idx.push(a, c, b, b, c, d); });
+  ["nh", "nf"].forEach((l) => ["foot", "cannon"].forEach((n) => piece(l, n)));
+
+  const geo = new THREE.BufferGeometry(), pos = new THREE.BufferAttribute(new Float32Array(px.length * 3), 3);
+  pos.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute("position", pos); geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
+  const want = [0, 0, 0];
+  let lift = 0;
+
+  /** gait 0 standing … 1 galloping; phase in strides; rear 0…1 paws the air. */
+  function pose(gait, phase, now, rear, dt) {
+    const cyc = phase - Math.floor(phase);
+    let low = 9, lowDown = 9;
+    Object.keys(legs).forEach((k, n) => {
+      const g = legs[k], front = k[1] === "f";
+      const t = (((cyc - FOOTFALL[k]) % 1) + 1) % 1;
+      gaitAt(front ? FORE_GAIT : HIND_GAIT, t, want);
+      g.down = gait > 0.5 && t < STANCE;
+      const st = STAND[front ? "f" : "h"], shift = Math.sin(now * 0.7 + n * 1.7) * 1.2;
+      for (let i = 0; i < 3; i++) {
+        let a = st[i] + (i < 2 ? shift : 0);
+        a += (want[i] - a) * gait;
+        if (rear && front) a += ([48, -62, -95][i] + Math.sin(now * 7 + n * 2.4) * 14 - a) * rear;
+        g.now[i] = a * RAD;
+      }
+      const py0 = g.P[1] + (k[0] === "f" ? g.dy : 0), extra = k[0] === "f" ? 0 : g.dy;
+      g.k[0] = g.P[0] + (k === "ff" ? tuck : 0) + Math.sin(g.now[0]) * g.l[0]; g.k[1] = py0 - Math.cos(g.now[0]) * g.l[0] + extra;
+      g.f[0] = g.k[0] + Math.sin(g.now[1]) * g.l[1]; g.f[1] = g.k[1] - Math.cos(g.now[1]) * g.l[1];
+      g.t[0] = g.f[0] + Math.sin(g.now[2]) * g.l[2]; g.t[1] = g.f[1] - Math.cos(g.now[2]) * g.l[2];
+      low = Math.min(low, g.t[1], g.f[1]);
+      if (g.down) lowDown = Math.min(lowDown, g.t[1]);
+    });
+    // keep whichever hoof is carrying the weight on the ground; float in between
+    const aim = gait > 0.5 ? (lowDown < 9 ? -lowDown : -ground + 0.03) : -low;
+    lift += (Math.max(-ground - 0.05, Math.min(-ground + 0.05, aim)) - lift) * (lift === 0 ? 1 : Math.min(1, dt * 16));
+
+    const turn = (q, x, y, ox, oy, a, nx, ny) => { const c = Math.cos(a), sn = Math.sin(a); pos.setXYZ(q, nx + (x - ox) * c - (y - oy) * sn, ny + (x - ox) * sn + (y - oy) * c + lift, 0); };
+    for (let q = 0; q < part.length; q++) {
+      const m = part[q];
+      if (!m) continue;
+      const g = legs[m[0]];
+      if (m[1] === "upper") turn(q, px[q], py[q], g.P[0], g.P[1], g.now[0] - g.rest[0], g.P[0] + (m[0] === "ff" ? tuck : 0), g.P[1] + g.dy);
+      else if (m[1] === "cannon") turn(q, px[q], py[q], g.K[0], g.K[1], g.now[1] - g.rest[1], g.k[0], g.k[1]);
+      else turn(q, px[q], py[q], g.F[0], g.F[1], g.now[2] - g.rest[2], g.f[0], g.f[1]);
+    }
+    const w2 = phase * Math.PI * 2;
+    const nod = gait * Math.sin(w2 + 0.4) * 0.05 + (1 - gait) * (Math.sin(now * 0.9) * 0.03 - 0.03);
+    const rx = gait * Math.sin(w2 - 0.6) * 0.008, ry = gait * Math.cos(w2 - 0.6) * 0.012;
+    for (let q = 0; q < nB; q++) {
+      const i = b0 + q;
+      let x = px[i], y = py[i];
+      for (let l = 0; l < 2; l++) {
+        const k = l ? "nf" : "nh", w = wt[k][q];
+        if (!w) continue;
+        const g = legs[k], a = (g.now[0] - g.rest[0]) * w, c = Math.cos(a), sn = Math.sin(a), dx = x - g.P[0], dy = y - g.P[1];
+        x = g.P[0] + dx * c - dy * sn; y = g.P[1] + dx * sn + dy * c + g.dy * w;
+      }
+      const wn = wt.neck[q];
+      if (wn) { const a = nod * wn, dx = x - N[0], dy = y - N[1]; x += -dy * a; y += dx * a; }
+      const wr = wt.rider[q];
+      if (wr) { x += rx * wr; y += ry * wr; }
+      const wT = wt.tail[q];
+      if (wT) {
+        // the tail streams out behind at speed and hangs when standing
+        const far = Math.min(1, (D[0] - x) / (0.24 * asp));
+        const a = (gait * Math.sin(w2 * 1.0 - far * 3.6) * 0.16 * far + (1 - gait) * (0.75 * Math.sqrt(Math.max(0, far)) + Math.sin(now * 1.6) * 0.07 * far)) * wT;
+        const c = Math.cos(a), sn = Math.sin(a), dx = x - D[0], dy = y - D[1];
+        x = D[0] + dx * c - dy * sn; y = D[1] + dx * sn + dy * c;
+      }
+      pos.setXYZ(i, x, y + lift, 0);
+    }
+    pos.needsUpdate = true;
+  }
+  return { geo, pose, aspect: asp, legs };
+}
+
 export default function RaceScene({ mode = "race", imgs, round, racing, night = false, lift = 0, onFail }) {
   const hostRef = useRef(null);
   const live = useRef({ mode, round, racing, night, lift });
