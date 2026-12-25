@@ -540,7 +540,7 @@ function Styles() {
       .hr-oddpill{display:inline-flex;align-items:center;gap:5px;background:rgba(7,48,30,.8);border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:4px 10px;font-size:14px;font-weight:700}
       .hr-rotatehint{display:none;text-align:center;font-size:13px;margin-top:8px}
       @media (orientation:portrait) and (max-width:700px){ .hr-rotatehint{display:block} }
-      .hr-resbadge{position:absolute;left:0;right:0;top:8px;margin:0 auto;z-index:3;width:min(94%,520px);box-sizing:border-box;padding:8px 12px 9px;text-align:center;animation:slidein .35s ease 1.2s both}
+      .hr-resbadge{width:100%;margin-top:10px;box-sizing:border-box;padding:10px 12px;text-align:center;animation:slidein .35s ease 1.2s both}
       .hr-resbadge-big{font-size:clamp(20px,6vw,30px);line-height:1.05}
       .hr-resbadge-sub{font-size:13px;margin-top:4px;line-height:1.3}
       .hr-root{min-height:100vh;background:${C.turfDeep};color:${C.chalk};font-family:ui-rounded,'Segoe UI',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -1058,10 +1058,10 @@ function Track({ round, racing, rules, night = false, big = false, fill = false,
             <RaceScene mode="race" imgs={HORSE_IMGS} round={round} racing={racing} night={night} lift={lift} onFail={() => setFlat(true)} />
           </Suspense>
           {round.held && <><div className="hr-flash" /><div className="hr-photo hr-photo-top hr-display">📸 Photo finish!</div></>}
-          {children}
         </div>
       )}
-      {flat && children && <div style={{ position: "relative", minHeight: 96, marginBottom: 10 }}>{children}</div>}
+      {/* sits under the picture, never over it, so the winning horse stays in full view */}
+      {children}
       {flat && (<div className={fill ? "hr-fillflat" : undefined}>
       {/* face-down track cards: each flips (3D) once ALL four horses reach its column */}
       <div style={{ display: "grid", gridTemplateColumns: `repeat(${cols},1fr)`, gap: 4, marginBottom: 10 }}>
@@ -1340,8 +1340,17 @@ function ResultBadge({ rider, room, roster }) {
   const incTotal = incoming.reduce((a, q) => a + q.n, 0);
   const total = o.drink + incTotal;
   const handedOut = rider.gaveRound === room.round.roundId;
+  // when the result lands, bring the winner and this message into view together
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const top = el.parentElement.getBoundingClientRect().top + window.scrollY;
+    const end = el.getBoundingClientRect().bottom + window.scrollY;
+    window.scrollTo({ top: end + 8 <= window.innerHeight ? 0 : Math.max(0, top - 6), behavior: "smooth" });
+  }, []);
   return (
-    <div className="hr-resbadge hr-glass" style={{ borderColor: won ? C.tote : total ? "rgba(224,82,82,.7)" : undefined }}>
+    <div ref={ref} className="hr-resbadge hr-glass" style={{ borderColor: won ? C.tote : total ? "rgba(224,82,82,.7)" : undefined }}>
       <div className="hr-display hr-resbadge-big" style={{ color: won ? C.tote : total ? "#FF8A8A" : C.chalk }}>
         {won ? `🏆 Give out ${o.give} sips` : total ? `🍺 Drink ${total} sips` : bet ? "😅 Safe this round" : "😶 Sat this one out"}
       </div>
@@ -1418,10 +1427,10 @@ function ShareWinner({ room, players }) {
     (async () => {
       try {
         const w = round.winner;
-        const hd = await import("./horsesHD.js").then((m) => m.HORSES_HD[w]).catch(() => null);
+        const hd = await import("./horsesHD.js").then((m) => ({ src: m.HORSES_HD[w], rig: m.RIG[w] })).catch(() => null);
         const pick = (k) => rows.filter((r) => r[k] > 0).sort((a, b) => b[k] - a[k]).map((r) => ({ name: r.name, n: r[k] }));
         const blob = await winnerCard({
-          sym: SUITS[w].sym, suitName: SUITS[w].name, img: hd || HORSE_IMGS[w],
+          sym: SUITS[w].sym, suitName: SUITS[w].name, img: hd ? hd.src : HORSE_IMGS[w], rig: hd && hd.rig,
           giving: pick("give"), drinking: pick("drink"), race: round.roundId, site: window.location.host, night: isNight(room),
         });
         if (!live) return;
