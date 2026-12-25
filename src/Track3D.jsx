@@ -14,6 +14,7 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { HORSES_HD, RIG } from "./horsesHD.js";
+import { CROWD_IMG, CROWD_SIZE, SEATS, RAIL } from "./crowd.js";
 
 const SUIT_KEYS = ["S", "H", "D", "C"];
 const SUIT_SYM = { S: "♠", H: "♥", D: "♦", C: "♣" };
@@ -291,81 +292,6 @@ function treeTexture(seed) {
       }
     });
   });
-}
-
-/** A row of people; `standing` shows legs, otherwise they are seated. */
-function peopleTexture(seed, standing) {
-  const r = rng(seed);
-  const skin = ["#F0C8A4", "#E2AE86", "#C58A5E", "#94603C", "#6A4329"];
-  const hair = ["#2B1D14", "#4A3220", "#7A5430", "#C49A56", "#8E8A86", "#171310"];
-  const shirt = ["#E9E5DC", "#D3D9DF", "#4A5568", "#8A5A5C", "#B9A57A", "#7C909F", "#C9A5A8", "#8E9A84", "#3A3C42", "#D8CCB6", "#A27A66", "#77707F", "#F0EDE6", "#A9B4BE"];
-  const pick = (a) => a[Math.floor(r() * a.length)];
-  // softened a touch, the way a camera focused on the horses would see them
-  return canvasTex(2048, 128, (out, w, h) => {
-    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
-    const g = cv.getContext("2d");
-    const blob = (x, y, rx, ry) => { g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, 7); g.fill(); };
-    const person = (x, top, k, shade) => {
-      const sk = pick(skin), sh = pick(shirt), sw = (standing ? 9.6 : 11) * k, neck = top + 18.5 * k, hip = standing ? 80 : h + 4;
-      if (standing) {
-        g.fillStyle = pick(["#2A3040", "#4B5A70", "#B9AC94", "#1F1F22", "#6E6152"]);
-        const apart = 1 + r() * 3; g.fillRect(x - 7 - apart / 2, hip - 3, 7, h); g.fillRect(x + apart / 2, hip - 3, 7, h);
-      }
-      const lean = (r() - 0.5) * 5;
-      const body = () => {
-        g.beginPath(); g.moveTo(x + lean - 3, neck - 3);
-        g.bezierCurveTo(x + lean - 5, neck + 3, x - sw, neck + 1, x - sw, neck + 13); g.lineTo(x - sw * 0.86, hip); g.lineTo(x + sw * 0.86, hip);
-        g.lineTo(x + sw, neck + 13); g.bezierCurveTo(x + sw, neck + 1, x + lean + 5, neck + 3, x + lean + 3, neck - 3); g.closePath();
-      };
-      g.fillStyle = sh; body(); g.fill();
-      if (r() < 0.32) {                                     // open jacket over a pale shirt
-        g.fillStyle = "rgba(240,236,228,.8)"; g.beginPath(); g.moveTo(x + lean - 3, neck - 1); g.lineTo(x + lean + 3, neck - 1); g.lineTo(x, neck + 26); g.fill();
-      }
-      const gr = g.createLinearGradient(x - sw, 0, x + sw, 0);
-      gr.addColorStop(0, "rgba(0,0,0,.4)"); gr.addColorStop(0.45, "rgba(0,0,0,.06)"); gr.addColorStop(0.8, "rgba(255,255,255,.12)"); gr.addColorStop(1, "rgba(0,0,0,.16)");
-      g.fillStyle = gr; body(); g.fill();
-      // arms: down, raised, or holding something up in front
-      const act = r(), d = r() > 0.5 ? 1 : -1;
-      g.lineCap = "round"; g.lineWidth = 5.4 * k;
-      if (act < 0.16) {
-        const up = act < 0.05 ? [-1, 1] : [d];
-        up.forEach((q) => {
-          g.strokeStyle = sh; g.beginPath(); g.moveTo(x + q * sw * 0.8, neck + 8); g.lineTo(x + q * (sw + 3), top + 9); g.stroke();
-          g.fillStyle = sk; blob(x + q * (sw + 3.4), top + 4, 2.9, 3.6);
-        });
-      } else if (act < 0.42) {
-        g.strokeStyle = sh; g.beginPath(); g.moveTo(x - sw * 0.8, neck + 12); g.lineTo(x - 2, neck + 24); g.moveTo(x + sw * 0.8, neck + 12); g.lineTo(x + 2, neck + 24); g.stroke();
-        g.fillStyle = sk; blob(x, neck + 23, 3.6, 3);
-        g.fillStyle = pick(["#F4F1EA", "#1B1C20", "#E9D28A", "#F4F1EA"]); g.fillRect(x - 3, neck + 14, 6.5, 8);
-      }
-      // head, turned a little toward the horses
-      const hx = x + lean, hy = top + 8.5 * k;
-      g.fillStyle = sk; g.fillRect(hx - 2.6, neck - 7, 5.2, 7); blob(hx, hy, 5.9 * k, 7.6 * k);
-      g.fillStyle = "rgba(40,15,5,.26)"; blob(hx - 2.6, hy + 1, 3.2 * k, 6.4 * k);
-      const t = r();
-      if (t < 0.2) {
-        g.fillStyle = pick(["#EFE6D0", "#DDBFC3", "#CDB682", "#F3F0EA", "#3A4759"]);
-        blob(hx, hy - 4.4 * k, 11.5 * k, 2.9 * k); g.beginPath(); g.ellipse(hx, hy - 5 * k, 6.2 * k, 5.6 * k, 0, Math.PI, 0); g.fill();
-        g.fillStyle = "rgba(40,30,30,.55)"; g.fillRect(hx - 6.2 * k, hy - 6.6 * k, 12.4 * k, 1.8);
-      } else if (t < 0.34) {                                // a cap
-        g.fillStyle = pick(["#33415A", "#7F3B40", "#E8E4DA", "#2B2C30"]);
-        g.beginPath(); g.ellipse(hx, hy - 2.6 * k, 6.2 * k, 6 * k, 0, Math.PI, 0); g.fill(); g.fillRect(hx - 1, hy - 3.6 * k, 9 * k, 1.9);
-      } else {
-        g.fillStyle = pick(hair); g.beginPath(); g.ellipse(hx - 0.6, hy - 2 * k, 6.5 * k, 6.7 * k, 0, Math.PI * 0.9, Math.PI * 2.02); g.fill();
-        if (t > 0.66) { g.beginPath(); g.ellipse(hx - 4.6 * k, hy + 3.4 * k, 3 * k, 8 * k, 0.1, 0, 7); g.fill(); }
-      }
-      if (shade) { g.save(); g.globalCompositeOperation = "source-atop"; g.fillStyle = `rgba(34,30,38,${shade})`; g.fillRect(x - sw - 8, top - 8, sw * 2 + 16, h); g.restore(); }
-    };
-    // two ranks: a darker one behind, then the front one over it
-    const rank = (gap, y0, jitter, skip, k, shade) => {
-      for (let x = 16; x < w - 16; x += gap * (0.72 + r() * 0.56)) if (r() > skip) person(x, y0 + r() * jitter, k * (0.92 + r() * 0.15), shade);
-    };
-    if (standing) { rank(27, 6, 12, 0.3, 0.95, 0.24); rank(32, 12, 16, 0.3, 1, 0); }
-    else { rank(21, 4, 16, 0.08, 0.92, 0.24); rank(25, 24, 20, 0.12, 1, 0); }
-    const soft = document.createElement("canvas"); soft.width = w * 0.55; soft.height = h * 0.55;
-    const sg = soft.getContext("2d"); sg.imageSmoothingQuality = "high"; sg.drawImage(cv, 0, 0, soft.width, soft.height);
-    out.drawImage(soft, 0, 0, w, h); out.globalAlpha = 0.45; out.drawImage(cv, 0, 0); out.globalAlpha = 1;
-  }, { repeat: true });
 }
 
 /** Clipped hedge with a row of flowers along the bottom. */
@@ -681,27 +607,91 @@ function createScene(host, imgs, live) {
   const apron = cast(add(new THREE.PlaneGeometry(SW + 8, 5), std({ color: 0xC2BCAF }), stand), false);
   apron.rotation.x = -Math.PI / 2; apron.position.set(0, 0.015, -0.6);
   box(SW, 1.1, 0.3, cream, 0, 0.55, 0.6);
-  // tiers of seats, each with its own row of people
-  const crowdTex = [0, 1, 2].map((i) => keep(peopleTexture(300 + i * 7, false)));
-  crowdTex.forEach((t) => { t.wrapT = THREE.ClampToEdgeWrapping; });
-  const crowdRows = [];
-  const personMat = (map, color) => lam({ map, color, alphaTest: 0.5 });
-  const rowMats = Array.from({ length: 14 }, (_, i) => personMat(crowdTex[i % 3], new THREE.Color().setScalar(1.06 - i * 0.03)));
-  const planeRow = (w, h, shift, tiles) => {
-    const g = new THREE.PlaneGeometry(w, h), uv = g.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * tiles + shift);
-    return g;
+  // ---- the crowd: some 700 people, each placed on their own. They come from one
+  // picture that holds everyone twice, watching and cheering. The graphics card
+  // turns them to the camera and decides who is cheering, so they cost very little.
+  const M = 1.12;                                         // one metre, at the size of the stand
+  const crowdU = { uTime: { value: 0 }, uCheer: { value: 0 } };
+  const crowdMap = new THREE.TextureLoader().load(CROWD_IMG, () => { crowdMeshes.forEach((m) => { m.visible = true; }); });
+  crowdMap.colorSpace = THREE.SRGBColorSpace; crowdMap.anisotropy = 4; keep(crowdMap);
+  const crowdMeshes = [];
+  const animate = (mat) => {
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = crowdU.uTime; sh.uniforms.uCheer = crowdU.uCheer;
+      sh.vertexShader = `attribute vec4 aTile; attribute vec4 aWho; uniform float uTime; uniform float uCheer; uniform vec2 uSize; varying float vTall;
+        // aTile: where this person is in the picture (watching xy, cheering zw); aWho: chance, pace, mirrored, spare
+        float cheering() {
+          float beat = floor(uTime * (0.35 + aWho.y * 0.45) + aWho.x * 9.0);
+          return step(fract(aWho.x * 7.13 + beat * 0.618), mix(0.03, 0.86, uCheer));
+        }
+      ` + sh.vertexShader
+        .replace("#include <uv_vertex>", `#include <uv_vertex>
+          vTall = uv.y;
+          vec2 tile = mix(aTile.xy, aTile.zw, cheering());
+          vMapUv = tile + vec2(aWho.z > 0.5 ? 1.0 - uv.x : uv.x, uv.y) * uSize;`)
+        .replace("#include <begin_vertex>", `#include <begin_vertex>
+          vec3 home = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          vec2 toCam = normalize(cameraPosition.xz - home.xz);
+          float sway = sin(uTime * (0.8 + aWho.y) + aWho.x * 40.0) * 0.016;
+          float hop = uCheer * cheering() * abs(sin(uTime * (4.5 + 2.5 * aWho.y) + aWho.x * 40.0)) * 0.13;
+          transformed = vec3(toCam.y, 0.0, -toCam.x) * (position.x + sway * uv.y) + vec3(0.0, position.y + hop, 0.0);`);
+      sh.uniforms.uSize = { value: mat.userData.size };
+      // shade each person toward the bottom, where the crowd around them blocks the light
+      if (mat.userData.sunk) {
+        sh.fragmentShader = "varying float vTall;\n" + sh.fragmentShader.replace("#include <map_fragment>", `#include <map_fragment>
+          float grey = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          diffuseColor.rgb = pow(mix(vec3(grey), diffuseColor.rgb, 0.9), vec3(1.16)) * mix(${mat.userData.sunk.toFixed(2)}, 1.0, smoothstep(0.02, 0.5, vTall));`);
+      }
+    };
+    return mat;
   };
-  for (let i = 0; i < 14; i++) {
-    const y = 0.85 + i * 0.49, z = 1.3 + i * 0.42;
-    box(SW, 0.49, 0.46, stone, 0, y - 0.245, z + 0.2);
-    const row = cast(add(planeRow(SW - 0.4, 1.35, i * 0.37, 1.13), rowMats[i], stand), false);
-    row.position.set(0, y + 0.42, z); row.rotation.y = Math.PI;
-    crowdRows.push({ m: row, y: y + 0.42, p: i * 1.9 });
+  const putPeople = (sheet, base, spots, casts) => {
+    const wide = (sheet.w / sheet.h) * sheet.tall * M, high = sheet.tall * M;
+    const g = keep(new THREE.PlaneGeometry(wide, high)); g.translate(0, high / 2 + base * M, 0);
+    // lit as if facing up toward the sun, whichever way the card itself is turned
+    for (let i = 0; i < 4; i++) g.attributes.normal.setXYZ(i, -0.25, 0.62, -0.74);
+    const tile = new Float32Array(spots.length * 4), who = new Float32Array(spots.length * 4);
+    const size = new THREE.Vector2(sheet.w / CROWD_SIZE[0], sheet.h / CROWD_SIZE[1]);
+    const mat = animate(lam({ map: crowdMap, alphaTest: 0.38, side: THREE.FrontSide, userData: { size, sunk: casts ? 0.72 : 0.3 } }));
+    const inst = new THREE.InstancedMesh(g, mat, spots.length), at = new THREE.Object3D(), shade = new THREE.Color();
+    const r = rng(733 + spots.length);
+    // deal people out like a shuffled pack, so the same face never sits near itself
+    let deck = [];
+    spots.forEach(([x, y, z, dim], i) => {
+      if (deck.length < 12) { const more = Array.from({ length: sheet.n }, (_, k) => k); for (let k = more.length - 1; k > 0; k--) { const q = Math.floor(r() * (k + 1)); [more[k], more[q]] = [more[q], more[k]]; } deck = deck.concat(more); }
+      const p = deck.shift(), corner = (k) => [((k % sheet.cols) * sheet.w) / CROWD_SIZE[0], 1 - (sheet.y + (Math.floor(k / sheet.cols) + 1) * sheet.h) / CROWD_SIZE[1]];
+      tile.set([...corner(p), ...corner(p + sheet.n)], i * 4);
+      who.set([r(), r(), r() > 0.5 ? 1 : 0, 0], i * 4);
+      at.position.set(x, y, z); at.scale.setScalar(0.96 + r() * 0.08); at.updateMatrix(); inst.setMatrixAt(i, at.matrix);
+      inst.setColorAt(i, shade.setScalar(dim * (0.92 + r() * 0.16)));
+    });
+    g.setAttribute("aTile", new THREE.InstancedBufferAttribute(tile, 4)); g.setAttribute("aWho", new THREE.InstancedBufferAttribute(who, 4));
+    inst.receiveShadow = true; inst.frustumCulled = false; inst.visible = false;
+    if (casts) {
+      inst.castShadow = true;
+      inst.customDepthMaterial = animate(keep(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: crowdMap, alphaTest: 0.5, userData: { size } })));
+    }
+    stand.add(inst); crowdMeshes.push(inst);
+  };
+  const pr = rng(909), seated = [], TIERS = 11, RISE = 0.62, DEEP = 0.535;
+  const seatMat = std({ color: 0x2F4F42, roughness: 0.6 });
+  const aisle = (x) => [-9.6, 9.6].some((a) => Math.abs(x - a) < 0.72);
+  for (let i = 0; i < TIERS; i++) {
+    const y = 0.85 + i * RISE, z = 1.25 + i * DEEP;
+    box(SW, RISE, DEEP + 0.04, stone, 0, y - RISE / 2, z + 0.12);
+    [[-15.2, 9.6], [0, 17.6], [15.2, 9.6]].forEach(([x, w]) => { box(w, 0.3, 0.06, seatMat, x, y + 0.42, z + 0.3).castShadow = false; });
+    for (let x = -SW / 2 + 0.5 + pr() * 0.3; x < SW / 2 - 0.4; x += 0.5 + pr() * 0.17) {
+      if (aisle(x) || pr() < 0.05) continue;
+      seated.push([x, y - 0.02 + (pr() - 0.5) * 0.07, z + (pr() - 0.5) * 0.12, 0.9 - i * 0.022]);
+    }
   }
-  // people standing at the rail
-  const railFolk = add(planeRow(SW + 2, 1.75, 0.2, 1.05), personMat(keep(peopleTexture(411, true)), 0xFFFFFF), stand);
-  cast(railFolk, true, true); railFolk.position.set(0, 0.88, -0.75); railFolk.rotation.y = Math.PI;
+  putPeople({ ...SEATS, tall: 1.6 }, 0.78, seated, false);
+  // two loose ranks standing at the rail, in little groups
+  const railside = [];
+  [[-1.35, 0.62], [-0.45, 0.5]].forEach(([z, gap]) => {
+    for (let x = -SW / 2 - 1; x < SW / 2 + 1; x += gap * (0.8 + pr() * 0.6) + (pr() < 0.14 ? 0.9 : 0)) railside.push([x, 0, z + (pr() - 0.5) * 0.4, 0.88]);
+  });
+  putPeople({ ...RAIL, tall: 2.4 }, -0.03, railside, true);
   // clubhouse behind, with glass along the top
   box(SW + 0.8, 12.4, 0.8, cream, 0, 6.2, 8.2);
   const win = keep(windowTexture()); win.repeat.set(16, 1);
@@ -1089,8 +1079,8 @@ function createScene(host, imgs, live) {
     dPos.needsUpdate = dLook.needsUpdate = true;
 
     // the crowd shifts about, and jumps when there is a winner
-    const cheer = !home && (round.winner || tight) ? 1 : 0;
-    crowdRows.forEach((c) => { c.m.position.y = c.y + (cheer ? Math.abs(Math.sin(now * (held ? 3 : 6) + c.p)) * (tight ? 0.09 : 0.16) : Math.sin(now * 1.3 + c.p) * 0.018); });
+    crowdU.uTime.value = now;
+    crowdU.uCheer.value += ((!home && round.winner && !held ? 1 : tight || held ? 0.5 : 0) - crowdU.uCheer.value) * Math.min(1, dt * 3);
     flags.forEach((f) => {
       const a = f.g.attributes.position;
       for (let i = 0; i < a.count; i++) { const x = a.getX(i); a.setZ(i, Math.sin(now * 5 + x * 3.2 + f.p) * 0.17 * -x); }
