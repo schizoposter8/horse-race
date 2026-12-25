@@ -108,11 +108,27 @@ export function qrMatrix(text) {
 // ---- the winner card ---------------------------------------------------------
 const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 
+/** The sharp horse pictures are stored in pieces (body and jointed legs) for the
+ *  running animation. Put one back together exactly as it was photographed. */
+function assembleHorse(sheet, rig) {
+  const cv = document.createElement("canvas"); cv.width = rig.w; cv.height = rig.h;
+  const g = cv.getContext("2d");
+  const draw = (leg, names) => names.forEach((n) => {
+    const p = rig.pieces.find((q) => q[0] === leg && q[1] === n);
+    if (p) g.drawImage(sheet, p[6], p[7], p[4], p[5], p[2], p[3], p[4], p[5]);
+  });
+  ["fh", "ff"].forEach((l) => draw(l, ["foot", "cannon", "upper"]));    // far legs, then body, then near legs
+  g.drawImage(sheet, 0, 0, rig.w, rig.h, 0, 0, rig.w, rig.h);
+  ["nh", "nf"].forEach((l) => draw(l, ["foot", "cannon"]));
+  return cv;
+}
+
 /** Draw the picture. d: { suit, sym, suitName, red, img, giving: [{name,n}],
  *  drinking: [{name,n}], race, site, night }. Resolves to a PNG blob. */
 export async function winnerCard(d) {
   const W = 1080, H = 1350;
-  const horse = await loadImg(d.img);
+  const sheet = await loadImg(d.img);
+  const horse = d.rig ? assembleHorse(sheet, d.rig) : sheet;
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const g = cv.getContext("2d");
   const display = "Haettenschweiler, 'Arial Narrow', 'Franklin Gothic Medium', Impact, sans-serif";
