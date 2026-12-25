@@ -1131,8 +1131,9 @@ function createScene(host, imgs, live) {
       const h = horses[round.winner];
       // (kept ahead of the horse, so the finish arch sits behind it, not in the way)
       const a = 0.5 + Math.sin(now * 0.3) * 0.35;
-      wantPos.set(h.pos.x - Math.sin(a) * 12, 4.0, h.pos.z - Math.cos(a) * 12);
-      wantLook.set(h.pos.x, 1.8, h.pos.z);
+      const near = host.clientHeight < 300 ? 8.6 : 12;       // closer on a phone, where the picture is small
+      wantPos.set(h.pos.x - Math.sin(a) * near, near * 0.32, h.pos.z - Math.cos(a) * near);
+      wantLook.set(h.pos.x, near < 12 ? 2.4 : 1.9, h.pos.z);
       rate = 1.6;
     } else {
       // the broadcast shot: side-on from the infield, slightly above, pulled
